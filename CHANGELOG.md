@@ -4,6 +4,19 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-11-30
+
+### Security
+
+- **Operations:** `POST /api/operations` and the retry of a stored operation
+  now require each operation kind's own capabilities. In 0.1.27 a
+  `backup_restore` sent to the generic route (or retried) needed only
+  `execute.deploy`, so an editor could restore a backup over live data without
+  `restore.data`. Upgrade if any account below admin can sign in.
+- Go 1.27.4 for CI, the release and the image (GO-2026-6859); x/crypto,
+  x/text, pgx and go-jose bumped past reachable vulnerabilities. govulncheck
+  runs in CI.
+
 ### Changed
 
 - **Switcher:** a Forgejo found on the fleet no longer joins the top-left
@@ -15,6 +28,11 @@ All notable changes to teploy-dash are recorded here.
 ### Fixed
 
 - **Shortcuts:** a link with a `#` in it can be saved.
+- **Home:** a backup incident stays visible unless a row below names the same
+  cause; `protected_except` reads as protected, as on the Backups page; each
+  server in an attention state names its cause.
+- **CLI missing:** every route answers one 503 "teploy CLI not found" with the
+  install link, instead of a mix of 400, 502 and 503 and a raw exec error.
 
 ## [0.1.27] - 2026-11-11
 
