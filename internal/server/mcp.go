@@ -83,6 +83,73 @@ func (b mcpBackend) enqueueMutation(ctx context.Context, req operation.Request) 
 	return out, nil
 }
 
+// operationVisibleTo reports whether the principal on ctx may read an
+// operation record over MCP: its token holds view.metadata, which is what
+// the HTTP read (GET /api/operations/{id}) requires of a session. The tool's
+// RequiredCap is that same capability, so through the handler the question
+// is answered before the backend runs; the backend asks it again so a caller
+// that ever reaches it another way is still held to it. MCP tokens carry no
+// server or app scope yet; when they do, this is the one predicate a scope
+// extends. No verified token on the context is never visible.
+func operationVisibleTo(ctx context.Context) bool {
+	tok, ok := mcp.TokenFromContext(ctx)
+	return ok && tok.CapabilitySet().Allow(caps.ViewMetadata)
+}
+
+// GetOperation answers teploy_get_operation (A). An id that is unknown and
+// an id the token may not see return the SAME error — the operation
+// service's not-found — so a refused id is indistinguishable from one that
+// never existed.
+func (b mcpBackend) GetOperation(ctx context.Context, id string) (string, error) {
+	if b.s.operations == nil {
+		return "", fmt.Errorf("operation service unavailable")
+	}
+	op, err := b.s.operations.Get(id)
+	if err != nil {
+		return "", err
+	}
+	if !operationVisibleTo(ctx) {
+		return "", operation.ErrNotFound
+	}
+	return jsonText(operationView(op))
+}
+
+// operationView is the record teploy_get_operation returns: the operation
+// record the HTTP read serves, minus what a status read does not need and a
+// view.metadata principal was not given by any other MCP read:
+//
+//   - admitted_server — the SSH host and user the operation was admitted
+//     against (teploy_list_servers gives a metadata token name and host;
+//     the user is connection detail);
+//   - admission_seq — queue bookkeeping;
+//   - the admitting principal's identity beyond its display label, and its
+//     granted-at capability snapshot. A username or OIDC subject is
+//     person-level data, which the plan treats as its own permission
+//     separate from status; an MCP token's subject (mcp-token/<id>) is a
+//     credential id — the same one its audit entries carry — and stays.
+//
+// What remains carries no secret by construction: the request is the
+// redacted copy the operation service persists (template variables are
+// [REDACTED]); the error is redacted against the command's secrets before
+// it is stored; and command output — the view.logs surface, gated as such
+// by GET /api/operations/{id}/events — is never part of a record.
+func operationView(op *operation.Operation) *operation.Operation {
+	view := *op
+	view.AdmittedServer = nil
+	view.AdmissionSeq = 0
+	// The key's namespace embeds the admitting principal's subject.
+	view.IdempotencyPrincipal = ""
+	if op.Actor != nil {
+		actor := *op.Actor
+		actor.Capabilities, actor.Role, actor.CapBasis = nil, "", ""
+		if actor.Kind != "mcp" {
+			actor.Subject = ""
+		}
+		view.Actor = &actor
+	}
+	return &view
+}
+
 func (b mcpBackend) ListApps(ctx context.Context) (string, error) {
 	if apps, ok := b.s.fleet.get(); ok {
 		return jsonText(apps)

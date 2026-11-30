@@ -34,6 +34,11 @@ type Backend interface {
 	ListServers(ctx context.Context) (string, error)
 	ListMonitors(ctx context.Context) (string, error)
 	ListEnvKeys(ctx context.Context, server, app string) (string, error)
+	// GetOperation answers teploy_get_operation: one operation's record
+	// without its output, or the operation service's not-found error for an
+	// id that is unknown OR not visible to the token on ctx — the same
+	// answer for both, so existence is never disclosed.
+	GetOperation(ctx context.Context, id string) (string, error)
 
 	Deploy(ctx context.Context, server, app, image, domain string, port int) (string, error)
 	Rollback(ctx context.Context, server, app string) (string, error)
@@ -206,6 +211,24 @@ func Tools(b Backend) []Tool {
 					return "", err
 				}
 				return b.ListEnvKeys(ctx, server, app)
+			},
+		},
+		{
+			Name: "teploy_get_operation",
+			Description: "Read one operation by its id and learn its outcome: status, target, kind, timestamps, exit code and error summary — the same record a " +
+				"deploy, rollback, restart or maintenance call returns, in its current state. Poll it after queuing work. Command output is not included " +
+				"(an operation that is unknown, or not yours to see, answers not found).",
+			InputSchema: schema([]string{"id"}, map[string]interface{}{
+				"id": strProp("Operation id, as returned by the tool that queued it"),
+			}),
+			ReadOnly:    true,
+			RequiredCap: caps.ViewMetadata,
+			Run: func(ctx context.Context, args map[string]interface{}) (string, error) {
+				id, err := strArg(args, "id")
+				if err != nil {
+					return "", err
+				}
+				return b.GetOperation(ctx, id)
 			},
 		},
 

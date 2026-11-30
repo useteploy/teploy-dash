@@ -95,6 +95,9 @@ func (f *fakeBackend) SetEnv(ctx context.Context, server, app, key, value string
 func (f *fakeBackend) UnsetEnv(ctx context.Context, server, app, key string) (string, error) {
 	return f.rec("unset_env " + key)
 }
+func (f *fakeBackend) GetOperation(ctx context.Context, id string) (string, error) {
+	return f.rec("get_operation " + id)
+}
 
 func testServer(t *testing.T) (*httptest.Server, string, string, *fakeBackend) {
 	t.Helper()

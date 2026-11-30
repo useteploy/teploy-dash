@@ -266,8 +266,10 @@ func TestToolsListHidesUnauthorizedTools(t *testing.T) {
 	}
 	for _, tl := range list {
 		name := tl.(map[string]interface{})["name"].(string)
+		// The metadata reads: fleet, servers, monitors, env names — and one
+		// operation's record (the capability the HTTP read requires).
 		if name != "teploy_list_apps" && name != "teploy_get_app" && name != "teploy_list_servers" &&
-			name != "teploy_list_monitors" && name != "teploy_list_env_keys" {
+			name != "teploy_list_monitors" && name != "teploy_list_env_keys" && name != "teploy_get_operation" {
 			t.Errorf("metadata-only token sees mutating/log tool %q", name)
 		}
 	}
