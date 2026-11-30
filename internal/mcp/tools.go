@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/useteploy/teploy-dash/internal/caps"
+	"github.com/useteploy/teploy-dash/internal/operation"
 )
 
 // Tool is one MCP tool. InputSchema is a JSON-Schema object; Run receives
@@ -56,9 +57,9 @@ type Backend interface {
 }
 
 // maxIdempotencyKeyLength is the operation service's limit for an idempotency
-// key (operation.Manager.enqueue refuses longer ones); advertised in the
-// schema so a client knows the bound before it is told.
-const maxIdempotencyKeyLength = 255
+// key (operation.Manager.enqueue refuses longer ones) — the same constant,
+// so the advertised bound cannot drift from the enforced one.
+const maxIdempotencyKeyLength = operation.MaxIdempotencyKeyLength
 
 func schema(required []string, props map[string]interface{}) map[string]interface{} {
 	if props == nil {
