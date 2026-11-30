@@ -216,8 +216,10 @@ func (h *Handler) dispatch(r *http.Request, req rpcRequest, tok Token) rpcRespon
 
 	case "tools/list":
 		// X03: a token sees the tools its capability set grants. Legacy
-		// tokens (no capabilities recorded) derive the set from read_only —
-		// the exact pre-X03 behavior.
+		// tokens (no capabilities recorded) derive the set from read_only:
+		// the operator preset minus secrets, or view.metadata only — which
+		// leaves teploy_app_logs (view.logs) out of a legacy read-only
+		// token's list. That narrowing has held since v0.1.17 and is kept.
 		tokenCaps := tok.CapabilitySet()
 		visible := make([]map[string]interface{}, 0, len(h.tools))
 		for _, t := range h.tools {

@@ -32,10 +32,15 @@ import (
 // the plaintext is shown once at creation.
 //
 // X03: Capabilities is the token's explicit capability set. nil marks a
-// pre-X03 token, whose permissions derive from ReadOnly exactly as before
-// (a non-read-only token could use the whole MCP surface, a read-only token
-// only the read tools) — never silently narrowed, never silently widened.
-// Tokens minted after X03 always record their set.
+// pre-X03 token, whose permissions derive from ReadOnly: a full token gets
+// the operator preset minus secrets (the whole MCP surface as it stood
+// before X03, logs included); a read-only token gets view.metadata only.
+// That second half is a NARROWING, not the pre-X03 behaviour: before the
+// matrix a read-only token could call every read tool, and the read tools
+// then included teploy_app_logs. Since v0.1.17 logs need view.logs, which a
+// read-only token does not hold — a token that must read logs over MCP is
+// minted (or re-minted) with view.logs. Tokens minted after X03 always
+// record their set.
 type Token struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
@@ -46,9 +51,11 @@ type Token struct {
 	LastUsed     time.Time `json:"last_used,omitempty"`
 }
 
-// CapabilitySet resolves the token's effective capabilities. The legacy
-// (nil Capabilities) full surface equals the operator preset minus secrets —
-// which is exactly what the MCP tool surface ever offered.
+// CapabilitySet resolves the token's effective capabilities. A legacy (nil
+// Capabilities) full token gets the operator preset minus secrets — the
+// whole MCP tool surface as it stood before X03. A legacy read-only token
+// gets ViewerDefault (view.metadata only): since v0.1.17 that leaves out
+// view.logs, so it cannot read container logs (see the Token type).
 func (t Token) CapabilitySet() caps.Set {
 	if t.Capabilities == nil {
 		if t.ReadOnly {

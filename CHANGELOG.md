@@ -4,6 +4,15 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP legacy read-only tokens:** the code comments, README and test claimed
+  a token minted before the capability matrix keeps its read-only behaviour
+  exactly. It does not: since v0.1.17 a read-only legacy token is
+  `view.metadata` only and is refused container logs. That narrowing stays
+  and is now what the docs and the test say; a token that must read logs
+  over MCP needs `view.logs`.
+
 ## [0.1.28] - 2026-11-30
 
 ### Security

@@ -618,8 +618,8 @@ dashboard buttons use, and every read comes from the server state files the
 CLI writes — MCP adds a fourth client to the single source of truth, not a
 second source of truth. There is nothing new to drift.
 
-Create a token under **Settings → MCP** (read-only tokens see only read
-tools), then:
+Create a token under **Settings → MCP** (read-only tokens get `view.metadata`
+only: the listing and status tools, not logs), then:
 
 ```bash
 claude mcp add teploy --transport http \
@@ -901,7 +901,11 @@ set: the default is the operator preset minus secrets (`view.metadata`,
 values); read-only tokens get `view.metadata`. `POST /api/mcp-tokens`
 accepts an explicit `capabilities` array. A tool is listed and callable only
 when the token holds its capability; refusals name it. Tokens minted before
-the matrix keep their read-only-derived behavior exactly.
+the matrix (no recorded set) derive one from their read-only flag: a full
+token gets the operator preset minus secrets; a read-only token gets
+`view.metadata` only. That is a narrowing for read-only tokens, in place
+since v0.1.17 — before the matrix they could read container logs, and logs
+now need `view.logs`. Mint a token with `view.logs` to read logs over MCP.
 
 ## Architecture
 
