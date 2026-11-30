@@ -80,20 +80,33 @@ func (f *fakeBackend) ListMonitors(ctx context.Context) (string, error) {
 func (f *fakeBackend) ListEnvKeys(ctx context.Context, server, app string) (string, error) {
 	return f.rec("env_keys " + server + "/" + app)
 }
-func (f *fakeBackend) Deploy(ctx context.Context, server, app, image, domain string, port int) (string, error) {
-	return f.rec("deploy " + app + " " + image)
+
+// withKey renders a recorded call's optional idempotency key: nothing for
+// the empty key (the pre-idempotency call shape), " idem=<key>" otherwise.
+func withKey(call, key string) string {
+	if key == "" {
+		return call
+	}
+	return call + " idem=" + key
 }
-func (f *fakeBackend) Rollback(ctx context.Context, server, app string) (string, error) {
-	return f.rec("rollback " + app)
+
+func (f *fakeBackend) Deploy(ctx context.Context, server, app, image, domain string, port int, idempotencyKey string) (string, error) {
+	return f.rec(withKey("deploy "+app+" "+image, idempotencyKey))
 }
-func (f *fakeBackend) AppAction(ctx context.Context, server, app, action string) (string, error) {
-	return f.rec("action " + action + " " + app)
+func (f *fakeBackend) Rollback(ctx context.Context, server, app, idempotencyKey string) (string, error) {
+	return f.rec(withKey("rollback "+app, idempotencyKey))
+}
+func (f *fakeBackend) AppAction(ctx context.Context, server, app, action, idempotencyKey string) (string, error) {
+	return f.rec(withKey("action "+action+" "+app, idempotencyKey))
 }
 func (f *fakeBackend) SetEnv(ctx context.Context, server, app, key, value string) (string, error) {
 	return f.rec("set_env " + key)
 }
 func (f *fakeBackend) UnsetEnv(ctx context.Context, server, app, key string) (string, error) {
 	return f.rec("unset_env " + key)
+}
+func (f *fakeBackend) GetOperation(ctx context.Context, id string) (string, error) {
+	return f.rec("get_operation " + id)
 }
 
 func testServer(t *testing.T) (*httptest.Server, string, string, *fakeBackend) {

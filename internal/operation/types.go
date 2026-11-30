@@ -305,6 +305,12 @@ type ResolverByID func(id string) (Server, bool)
 
 type Executor func(ctx context.Context, command Command, emit func(Stream, string)) (int, error)
 
+// MaxIdempotencyKeyLength bounds an idempotency key: Enqueue refuses a
+// longer one (and one containing a line break). Exported so every surface
+// that takes a key — the HTTP header, the MCP argument's schema — states
+// the same bound the service enforces.
+const MaxIdempotencyKeyLength = 255
+
 var (
 	ErrNotFound            = errors.New("operation not found")
 	ErrIdempotencyConflict = errors.New("idempotency key was already used for a different request")

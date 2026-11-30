@@ -4,6 +4,44 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Added
+
+- **MCP: `teploy_get_operation`.** Reads one operation by id — status,
+  target, timestamps, exit code and error summary — so an agent can learn
+  the outcome of the deploy it queued. It requires `view.metadata`, the
+  capability the HTTP read of an operation requires; an unknown id and one
+  the token may not see answer the same not-found error. Command output is
+  not part of it.
+- **MCP: `idempotency_key` on writes that queue an operation** (deploy,
+  rollback, restart, stop, start, maintenance on/off). Optional, and the
+  same mechanism as the HTTP API's `Idempotency-Key` header: the same key
+  and arguments return the already-queued operation (with
+  `"idempotency_replayed": true`) instead of a second deploy; a different
+  request under that key is a conflict. Keys are scoped per token. Without
+  a key every call queues new work, as before.
+- **MCP writes are audited.** An MCP env set or unset, a lock or unlock,
+  and every token minted or revoked now leave a durable entry in the audit
+  trail (`GET /api/audit`) naming the token (id and name), the account that
+  minted it, the target and the outcome — never an env value or a token's
+  plaintext. Tokens minted from now on record the account that created them.
+
+### Changed
+
+- **MCP maintenance is an operation.** `teploy_maintenance_on`/`off` queue
+  the same journaled, cancelable operation the dashboard's maintenance
+  switch does, attributed to the token, instead of calling the CLI
+  directly. MCP lock and unlock now drop the fleet cache after a successful
+  call, as the dashboard's own lock buttons do.
+
+### Fixed
+
+- **MCP legacy read-only tokens:** the code comments, README and test claimed
+  a token minted before the capability matrix keeps its read-only behaviour
+  exactly. It does not: since v0.1.17 a read-only legacy token is
+  `view.metadata` only and is refused container logs. That narrowing stays
+  and is now what the docs and the test say; a token that must read logs
+  over MCP needs `view.logs`.
+
 ## [0.1.28] - 2026-11-30
 
 ### Security

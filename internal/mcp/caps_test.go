@@ -4,7 +4,9 @@ package mcp
 // every tool declares the capability it requires and the handler enforces it
 // (listing hides unauthorized tools; calls are refused with the missing
 // capability named). Legacy tokens (pre-X03 files, no capabilities field)
-// keep exactly their old read_only-derived behavior.
+// derive their set from read_only: a full token keeps the operator preset
+// minus secrets, a read-only token is view.metadata only — which refuses
+// logs (a narrowing kept since v0.1.17, not the pre-X03 read surface).
 
 import (
 	"encoding/json"
@@ -152,10 +154,15 @@ func TestDefaultTokenDeploysMutatesAndReadsLogs(t *testing.T) {
 	}
 }
 
-// Pre-X03 token files (no capabilities field) keep their read_only-derived
-// behavior: a full token could use the entire MCP surface, a read-only token
-// only the read tools.
-func TestLegacyTokensKeepExactPriorBehavior(t *testing.T) {
+// Pre-X03 token files (no capabilities field) derive their capability set
+// from read_only (v0.1.17). A full legacy token keeps the whole surface it
+// had — the operator preset minus secrets, logs included. A read-only legacy
+// token is NOT the pre-X03 read surface: it is view.metadata only, so
+// teploy_app_logs (view.logs) is refused and not even listed. That narrowing
+// is deliberate and stays; a token that must read logs over MCP is minted
+// with view.logs. This test pins the real behaviour instead of claiming
+// "exact prior behaviour" (Release 0.3).
+func TestLegacyReadOnlyTokenIsRefusedLogs(t *testing.T) {
 	dir := t.TempDir()
 	legacy := `[` +
 		`{"id":"aaa111","name":"old-full","hash":"` + hashToken("tpd_oldfull") + `","read_only":false,"created_at":"2026-01-01T00:00:00Z"},` +
@@ -182,12 +189,63 @@ func TestLegacyTokensKeepExactPriorBehavior(t *testing.T) {
 	})); errResult {
 		t.Fatalf("legacy full token set_env refused: %s", text)
 	}
+	// The operator preset carries view.logs: a legacy full token reads logs
+	// exactly as it did before the matrix.
+	if errResult, text := isErrorResult(t, toolCall(t, h.URL, "tpd_oldfull", "teploy_app_logs", map[string]interface{}{
+		"server": "s1", "app": "web",
+	})); errResult {
+		t.Fatalf("legacy full token app_logs refused: %s", text)
+	}
+
 	errResult, _ := isErrorResult(t, toolCall(t, h.URL, "tpd_oldro", "teploy_rollback", map[string]interface{}{
 		"server": "s1", "app": "web",
 	}))
 	if !errResult {
 		t.Fatal("legacy read-only token allowed a mutation")
 	}
+
+	// The narrowing: logs are refused, and the refusal names the capability
+	// an operator would have to grant instead.
+	errResult, text := isErrorResult(t, toolCall(t, h.URL, "tpd_oldro", "teploy_app_logs", map[string]interface{}{
+		"server": "s1", "app": "web",
+	}))
+	if !errResult {
+		t.Fatal("legacy read-only token read logs; it must be refused (view.metadata only since v0.1.17)")
+	}
+	if !strings.Contains(text, caps.ViewLogs) {
+		t.Fatalf("legacy read-only app_logs refusal = %q, want it to name view.logs", text)
+	}
+	// Metadata reads still work for it.
+	if errResult, _ := isErrorResult(t, toolCall(t, h.URL, "tpd_oldro", "teploy_get_app", map[string]interface{}{
+		"server": "s1", "app": "web",
+	})); errResult {
+		t.Fatal("legacy read-only token could not read app metadata")
+	}
+
+	// And the log tool is not offered to it at all.
+	for _, tl := range rpc(t, h.URL, "tpd_oldro", "tools/list", nil)["result"].(map[string]interface{})["tools"].([]interface{}) {
+		if name := tl.(map[string]interface{})["name"]; name == "teploy_app_logs" {
+			t.Fatal("legacy read-only token is offered teploy_app_logs")
+		}
+	}
+	if got := strings.Join(store.mustToken(t, "bbb222").CapabilitySet().Sorted(), ","); got != caps.ViewMetadata {
+		t.Fatalf("legacy read-only effective set = %q, want exactly view.metadata", got)
+	}
+	if got := store.mustToken(t, "aaa111").CapabilitySet(); !got.Allow(caps.ViewLogs) || got.Allow(caps.RevealSecrets) {
+		t.Fatalf("legacy full effective set = %v, want the operator preset minus secrets", got.Sorted())
+	}
+}
+
+// mustToken returns the stored record for id, failing the test when absent.
+func (s *TokenStore) mustToken(t *testing.T, id string) Token {
+	t.Helper()
+	for _, tok := range s.List() {
+		if tok.ID == id {
+			return tok
+		}
+	}
+	t.Fatalf("token %s not in store", id)
+	return Token{}
 }
 
 func TestToolsListHidesUnauthorizedTools(t *testing.T) {
@@ -208,8 +266,10 @@ func TestToolsListHidesUnauthorizedTools(t *testing.T) {
 	}
 	for _, tl := range list {
 		name := tl.(map[string]interface{})["name"].(string)
+		// The metadata reads: fleet, servers, monitors, env names — and one
+		// operation's record (the capability the HTTP read requires).
 		if name != "teploy_list_apps" && name != "teploy_get_app" && name != "teploy_list_servers" &&
-			name != "teploy_list_monitors" && name != "teploy_list_env_keys" {
+			name != "teploy_list_monitors" && name != "teploy_list_env_keys" && name != "teploy_get_operation" {
 			t.Errorf("metadata-only token sees mutating/log tool %q", name)
 		}
 	}

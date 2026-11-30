@@ -122,15 +122,17 @@ func TestGrantedAtSnapshot_SSOPrincipalRecordsClaimRole(t *testing.T) {
 	waitForTerminalOperation(t, s, op.ID)
 }
 
-// An MCP token: nil capabilities are the operator-default preset; an
-// explicit list is the custom grant. Both snapshot onto the actor.
+// An MCP token: a token with no recorded capabilities snapshots the set its
+// read_only flag derives (the operator preset for a full token, view.metadata
+// for a read-only one); an explicit list is the custom grant. Both snapshot
+// onto the actor.
 func TestGrantedAtSnapshot_MCPToken(t *testing.T) {
 	s := newCapsServer(t, t.TempDir())
 
 	backend := mcpBackend{s: s}
-	// Default-mint token (nil capabilities -> operator preset).
+	// Full token with no recorded capabilities (-> operator preset).
 	ctx := mcp.WithToken(context.Background(), mcp.Token{ID: "tok-default", Name: "ci"})
-	out, err := backend.enqueueMutation(ctx, operation.Request{Kind: operation.KindDeploy, Server: "prod", App: "web", Image: "example/web:1"})
+	out, err := backend.enqueueMutation(ctx, operation.Request{Kind: operation.KindDeploy, Server: "prod", App: "web", Image: "example/web:1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,7 @@ func TestGrantedAtSnapshot_MCPToken(t *testing.T) {
 
 	// Scoped token (explicit capabilities -> custom).
 	ctx2 := mcp.WithToken(context.Background(), mcp.Token{ID: "tok-scoped", Name: "mini", Capabilities: []string{caps.ViewMetadata}})
-	out2, err := backend.enqueueMutation(ctx2, operation.Request{Kind: operation.KindDeploy, Server: "prod", App: "web", Image: "example/web:2"})
+	out2, err := backend.enqueueMutation(ctx2, operation.Request{Kind: operation.KindDeploy, Server: "prod", App: "web", Image: "example/web:2"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +162,24 @@ func TestGrantedAtSnapshot_MCPToken(t *testing.T) {
 		t.Fatalf("scoped token granted-at = %v (%s), want [view.metadata] (custom)", scopedOp.Actor.Capabilities, scopedOp.Actor.CapBasis)
 	}
 	waitForTerminalOperation(t, s, scopedOp.ID)
+
+	// A legacy READ-ONLY token derives view.metadata, not the operator
+	// preset. The handler never lets one reach a write; this pins what the
+	// snapshot would say if something ever did (it used to record the full
+	// operator set for it).
+	ctx3 := mcp.WithToken(context.Background(), mcp.Token{ID: "tok-legacy-ro", Name: "old-ro", ReadOnly: true})
+	out3, err := backend.enqueueMutation(ctx3, operation.Request{Kind: operation.KindDeploy, Server: "prod", App: "web", Image: "example/web:3"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyOp operation.Operation
+	if err := json.Unmarshal([]byte(out3), &legacyOp); err != nil {
+		t.Fatal(err)
+	}
+	if legacyOp.Actor.CapBasis != "preset" || strings.Join(legacyOp.Actor.Capabilities, ",") != caps.ViewMetadata {
+		t.Fatalf("legacy read-only granted-at = %v (%s), want exactly [view.metadata] (preset)", legacyOp.Actor.Capabilities, legacyOp.Actor.CapBasis)
+	}
+	waitForTerminalOperation(t, s, legacyOp.ID)
 }
 
 // The snapshot is frozen at admission: narrowing the account after the

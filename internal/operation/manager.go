@@ -450,7 +450,7 @@ func (m *Manager) enqueue(req Request, idempotencyKey, retryOf string, attempt i
 	if m.readOnly != "" {
 		return nil, false, ErrReadOnly
 	}
-	if len(idempotencyKey) > 255 || strings.ContainsAny(idempotencyKey, "\r\n") {
+	if len(idempotencyKey) > MaxIdempotencyKeyLength || strings.ContainsAny(idempotencyKey, "\r\n") {
 		return nil, false, fmt.Errorf("invalid idempotency key")
 	}
 	// D02 namespacing: the key resolves within the admitting principal's
