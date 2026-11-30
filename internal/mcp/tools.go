@@ -40,12 +40,25 @@ type Backend interface {
 	// answer for both, so existence is never disclosed.
 	GetOperation(ctx context.Context, id string) (string, error)
 
-	Deploy(ctx context.Context, server, app, image, domain string, port int) (string, error)
-	Rollback(ctx context.Context, server, app string) (string, error)
-	AppAction(ctx context.Context, server, app, action string) (string, error)
+	// The writes that queue an operation take an optional idempotencyKey:
+	// the same key and the same arguments return the already-admitted
+	// operation instead of queueing it again; the same key with different
+	// arguments is a conflict; keys are scoped per token. Empty keeps the
+	// call as it was — every call queues new work.
+	Deploy(ctx context.Context, server, app, image, domain string, port int, idempotencyKey string) (string, error)
+	Rollback(ctx context.Context, server, app, idempotencyKey string) (string, error)
+	// AppAction's idempotencyKey applies to the verbs that queue an
+	// operation (restart, stop, start, maintenance on/off); the synchronous
+	// verbs (lock, unlock) have no schema field for it and receive "".
+	AppAction(ctx context.Context, server, app, action, idempotencyKey string) (string, error)
 	SetEnv(ctx context.Context, server, app, key, value string) (string, error)
 	UnsetEnv(ctx context.Context, server, app, key string) (string, error)
 }
+
+// maxIdempotencyKeyLength is the operation service's limit for an idempotency
+// key (operation.Manager.enqueue refuses longer ones); advertised in the
+// schema so a client knows the bound before it is told.
+const maxIdempotencyKeyLength = 255
 
 func schema(required []string, props map[string]interface{}) map[string]interface{} {
 	if props == nil {
@@ -68,6 +81,38 @@ func strProp(desc string) map[string]interface{} {
 
 func intProp(desc string) map[string]interface{} {
 	return map[string]interface{}{"type": "integer", "description": desc}
+}
+
+// idempotencyKeyProp is the optional idempotency_key argument of a write
+// that queues an operation.
+func idempotencyKeyProp() map[string]interface{} {
+	return map[string]interface{}{
+		"type":        "string",
+		"maxLength":   maxIdempotencyKeyLength,
+		"description": "Optional. Makes this call safe to retry: the same key with the same arguments returns the already-queued operation instead of queueing another; the same key with different arguments is a conflict. Keys are scoped to this token and honored for 24 hours. Omit it to queue new work on every call.",
+	}
+}
+
+// idempotencyKeyArg reads the optional idempotency_key. Absent is "". The
+// handler has already refused a null and a non-string at the schema.
+func idempotencyKeyArg(args map[string]interface{}) string {
+	key, _ := args["idempotency_key"].(string)
+	return key
+}
+
+// withIdempotencyKey returns base's schema with the optional
+// idempotency_key added.
+func withIdempotencyKey(base map[string]interface{}) map[string]interface{} {
+	var required []string
+	if list, ok := base["required"].([]string); ok {
+		required = list
+	}
+	props := map[string]interface{}{}
+	for name, prop := range base["properties"].(map[string]interface{}) {
+		props[name] = prop
+	}
+	props["idempotency_key"] = idempotencyKeyProp()
+	return schema(required, props)
 }
 
 func strArg(args map[string]interface{}, key string) (string, error) {
@@ -111,12 +156,18 @@ var serverAppSchema = schema([]string{"server", "app"}, map[string]interface{}{
 })
 
 // simpleAction builds a mutating tool that delegates one app action verb to
-// the CLI (the same call the dashboard's button makes).
-func simpleAction(name, description, verb string, destructive bool, requiredCap string, b Backend) Tool {
+// the CLI (the same call the dashboard's button makes). queued marks the
+// verbs that queue an operation; those accept an idempotency_key, the
+// synchronous ones do not.
+func simpleAction(name, description, verb string, destructive bool, requiredCap string, queued bool, b Backend) Tool {
+	input := serverAppSchema
+	if queued {
+		input = withIdempotencyKey(serverAppSchema)
+	}
 	return Tool{
 		Name:        name,
 		Description: description,
-		InputSchema: serverAppSchema,
+		InputSchema: input,
 		Destructive: destructive,
 		RequiredCap: requiredCap,
 		Run: func(ctx context.Context, args map[string]interface{}) (string, error) {
@@ -124,7 +175,7 @@ func simpleAction(name, description, verb string, destructive bool, requiredCap 
 			if err != nil {
 				return "", err
 			}
-			return b.AppAction(ctx, server, app, verb)
+			return b.AppAction(ctx, server, app, verb, idempotencyKeyArg(args))
 		},
 	}
 }
@@ -235,14 +286,14 @@ func Tools(b Backend) []Tool {
 		// ── Actions (all delegate to the teploy CLI — same path as the UI) ──
 		{
 			Name:        "teploy_deploy",
-			Description: "Queue an ad-hoc deploy of an image as an app on a server (zero-downtime; health-checked with automatic rollback). Queues the SAME validated operation the dashboard performs and returns the operation record (id, status, target) — follow it with teploy_get_app / the dashboard operation center; a queued operation is not a completed deploy.",
-			InputSchema: schema([]string{"server", "app", "image"}, map[string]interface{}{
+			Description: "Queue an ad-hoc deploy of an image as an app on a server (zero-downtime; health-checked with automatic rollback). Queues the SAME validated operation the dashboard performs and returns the operation record (id, status, target) — follow it with teploy_get_operation to learn the outcome; a queued operation is not a completed deploy.",
+			InputSchema: withIdempotencyKey(schema([]string{"server", "app", "image"}, map[string]interface{}{
 				"server": strProp("Server name"),
 				"app":    strProp("App name"),
 				"image":  strProp("Docker image reference to deploy"),
 				"domain": strProp("Domain to route (optional for redeploys)"),
 				"port":   intProp("Container port (default 80)"),
-			}),
+			})),
 			Destructive: true,
 			RequiredCap: caps.ExecuteDeploy,
 			Run: func(ctx context.Context, args map[string]interface{}) (string, error) {
@@ -259,13 +310,13 @@ func Tools(b Backend) []Tool {
 				if err != nil {
 					return "", err
 				}
-				return b.Deploy(ctx, server, app, image, domain, port)
+				return b.Deploy(ctx, server, app, image, domain, port, idempotencyKeyArg(args))
 			},
 		},
 		{
 			Name:        "teploy_rollback",
 			Description: "Queue a rollback of an app to its previous version. Returns the queued operation record; the rollback runs through the same validated path as the dashboard.",
-			InputSchema: serverAppSchema,
+			InputSchema: withIdempotencyKey(serverAppSchema),
 			Destructive: true,
 			RequiredCap: caps.ExecuteDeploy,
 			Run: func(ctx context.Context, args map[string]interface{}) (string, error) {
@@ -273,16 +324,16 @@ func Tools(b Backend) []Tool {
 				if err != nil {
 					return "", err
 				}
-				return b.Rollback(ctx, server, app)
+				return b.Rollback(ctx, server, app, idempotencyKeyArg(args))
 			},
 		},
-		simpleAction("teploy_restart", "Restart an app's containers.", "restart", true, caps.ExecuteDeploy, b),
-		simpleAction("teploy_stop", "Stop an app's containers.", "stop", true, caps.ExecuteDeploy, b),
-		simpleAction("teploy_start", "Start an app's stopped containers.", "start", false, caps.ExecuteDeploy, b),
-		simpleAction("teploy_lock", "Acquire the deploy lock for an app (blocks other deploys).", "lock", false, caps.ExecuteDeploy, b),
-		simpleAction("teploy_unlock", "Release an app's deploy lock.", "unlock", false, caps.ExecuteDeploy, b),
-		simpleAction("teploy_maintenance_on", "Enable maintenance mode (serves a maintenance page).", "maintenance on", false, caps.ExecuteDeploy, b),
-		simpleAction("teploy_maintenance_off", "Disable maintenance mode.", "maintenance off", false, caps.ExecuteDeploy, b),
+		simpleAction("teploy_restart", "Restart an app's containers.", "restart", true, caps.ExecuteDeploy, true, b),
+		simpleAction("teploy_stop", "Stop an app's containers.", "stop", true, caps.ExecuteDeploy, true, b),
+		simpleAction("teploy_start", "Start an app's stopped containers.", "start", false, caps.ExecuteDeploy, true, b),
+		simpleAction("teploy_lock", "Acquire the deploy lock for an app (blocks other deploys).", "lock", false, caps.ExecuteDeploy, false, b),
+		simpleAction("teploy_unlock", "Release an app's deploy lock.", "unlock", false, caps.ExecuteDeploy, false, b),
+		simpleAction("teploy_maintenance_on", "Enable maintenance mode (serves a maintenance page).", "maintenance on", false, caps.ExecuteDeploy, false, b),
+		simpleAction("teploy_maintenance_off", "Disable maintenance mode.", "maintenance off", false, caps.ExecuteDeploy, false, b),
 		{
 			Name:        "teploy_set_env",
 			Description: "Set an environment variable for an app (applies on next deploy/restart).",

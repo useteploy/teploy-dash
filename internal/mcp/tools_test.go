@@ -102,3 +102,89 @@ func TestGetOperationArguments(t *testing.T) {
 		t.Fatalf("backend reached on invalid input: %v", b.calls)
 	}
 }
+
+// B: every tool that queues an operation takes an optional idempotency_key,
+// and only those tools do — a key sent to a synchronous write (lock, env)
+// is refused at the schema instead of being silently ignored.
+func TestIdempotencyKeyIsAdvertisedOnQueuedWritesOnly(t *testing.T) {
+	queued := []string{"teploy_deploy", "teploy_rollback", "teploy_restart", "teploy_stop", "teploy_start"}
+	synchronous := []string{"teploy_lock", "teploy_unlock", "teploy_set_env", "teploy_unset_env"}
+	tools := Tools(&fakeBackend{})
+	seen := map[string]bool{}
+	for _, tool := range tools {
+		props, _ := tool.InputSchema["properties"].(map[string]interface{})
+		_, has := props["idempotency_key"]
+		if has {
+			seen[tool.Name] = true
+			prop, _ := props["idempotency_key"].(map[string]interface{})
+			if prop["type"] != "string" || prop["maxLength"] != maxIdempotencyKeyLength {
+				t.Fatalf("%s idempotency_key = %v, want a string of at most 255 characters", tool.Name, prop)
+			}
+			for _, required := range tool.InputSchema["required"].([]string) {
+				if required == "idempotency_key" {
+					t.Fatalf("%s requires idempotency_key; it is optional", tool.Name)
+				}
+			}
+		}
+	}
+	for _, name := range queued {
+		if !seen[name] {
+			t.Errorf("%s queues an operation but does not advertise idempotency_key", name)
+		}
+	}
+	for _, name := range synchronous {
+		if seen[name] {
+			t.Errorf("%s does not queue an operation but advertises idempotency_key", name)
+		}
+	}
+
+	h, plain, b := newTokenServer(t, []string{caps.ExecuteDeploy, caps.ExecuteMutate})
+	resp := rpc(t, h.URL, plain, "tools/call", map[string]interface{}{
+		"name": "teploy_lock", "arguments": map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "k"},
+	})
+	if resp["error"] == nil {
+		t.Fatal("teploy_lock accepted an idempotency_key")
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("backend reached: %v", b.calls)
+	}
+}
+
+// B: the key reaches the backend with the call, verbatim, on every queued
+// write; a wrong-typed key is rejected at the schema before the backend.
+func TestIdempotencyKeyReachesTheBackend(t *testing.T) {
+	h, plain, b := newTokenServer(t, []string{caps.ExecuteDeploy})
+	cases := []struct {
+		tool string
+		args map[string]interface{}
+		want string
+	}{
+		{"teploy_deploy", map[string]interface{}{"server": "s1", "app": "web", "image": "nginx:latest", "idempotency_key": "run-42"}, "deploy web nginx:latest idem=run-42"},
+		{"teploy_rollback", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-43"}, "rollback web idem=run-43"},
+		{"teploy_restart", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-44"}, "action restart web idem=run-44"},
+		{"teploy_stop", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-45"}, "action stop web idem=run-45"},
+		{"teploy_start", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-46"}, "action start web idem=run-46"},
+		// No key: today's call, unchanged.
+		{"teploy_deploy", map[string]interface{}{"server": "s1", "app": "web", "image": "nginx:latest"}, "deploy web nginx:latest"},
+	}
+	for i, c := range cases {
+		if errResult, text := isErrorResult(t, toolCall(t, h.URL, plain, c.tool, c.args)); errResult {
+			t.Fatalf("%s refused: %s", c.tool, text)
+		}
+		if b.calls[i] != c.want {
+			t.Fatalf("backend call %d = %q, want %q", i, b.calls[i], c.want)
+		}
+	}
+
+	for _, bad := range []interface{}{true, 7, []string{"k"}} {
+		resp := rpc(t, h.URL, plain, "tools/call", map[string]interface{}{
+			"name": "teploy_rollback", "arguments": map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": bad},
+		})
+		if resp["error"] == nil {
+			t.Fatalf("idempotency_key %v accepted", bad)
+		}
+	}
+	if len(b.calls) != len(cases) {
+		t.Fatalf("backend reached with a wrong-typed key: %v", b.calls)
+	}
+}

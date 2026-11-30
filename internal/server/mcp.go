@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -53,34 +54,52 @@ func (b mcpBackend) resolveServer(name string) (remote.ServerConn, error) {
 // enqueueMutation routes an MCP mutation through the operation service so it
 // shares the UI's validation, journal, queue, cancellation, and idempotency
 // instead of calling the CLI directly (A19). The verified token rides the
-// context (WithToken) and becomes the operation's actor (A27).
-func (b mcpBackend) enqueueMutation(ctx context.Context, req operation.Request) (string, error) {
+// context (WithToken) and becomes the operation's actor (A27) — and so its
+// idempotency namespace: keys resolve per token, exactly as the HTTP route's
+// Idempotency-Key resolves per signed-in user.
+//
+// An idempotencyKey is honored only for a verified token. Without one there
+// is no namespace to honor it in (a nil actor is the shared no-auth
+// principal, whose keys belong to the local operator), so it is refused
+// rather than deduplicated against a stranger's key.
+func (b mcpBackend) enqueueMutation(ctx context.Context, req operation.Request, idempotencyKey string) (string, error) {
 	if b.s.operations == nil {
 		return "", fmt.Errorf("operation service unavailable")
 	}
 	var actor *operation.Actor
 	if tok, ok := mcp.TokenFromContext(ctx); ok {
 		actor = &operation.Actor{Kind: "mcp", Subject: "mcp-token/" + tok.ID, Label: tok.Name}
-		// D06 granted-at: snapshot the token's effective capability set —
-		// nil Capabilities is the operator-default preset (OperatorDefault),
-		// an explicit list is the custom grant.
+		// D06 granted-at: snapshot the token's effective capability set. A
+		// nil Capabilities is a pre-X03 token whose set derives from its
+		// read_only flag (CapabilitySet resolves that); an explicit list is
+		// the custom grant.
+		actor.Capabilities = tok.CapabilitySet().Sorted()
+		actor.CapBasis = "custom"
 		if tok.Capabilities == nil {
-			actor.Capabilities = caps.OperatorDefault().Sorted()
 			actor.CapBasis = "preset"
-		} else {
-			actor.Capabilities = caps.NewSet(tok.Capabilities...).Sorted()
-			actor.CapBasis = "custom"
 		}
+	} else if idempotencyKey != "" {
+		return "", fmt.Errorf("idempotency_key needs a verified MCP token: keys are scoped per token, and this call carries none")
 	}
-	op, _, err := b.s.operations.Enqueue(req, "", actor)
+	op, replayed, err := b.s.operations.Enqueue(req, idempotencyKey, actor)
 	if err != nil {
+		if errors.Is(err, operation.ErrIdempotencyConflict) {
+			return "", fmt.Errorf("idempotency conflict: this token already used idempotency_key %q for a different request within the idempotency window; resend the original arguments to get that operation, or use a new key", idempotencyKey)
+		}
 		return "", err
 	}
-	out, err := jsonText(op)
-	if err != nil {
-		return "", err
-	}
-	return out, nil
+	return jsonText(acceptedOperation{Operation: op, IdempotencyReplayed: replayed})
+}
+
+// acceptedOperation is the operation record as the queuing tools have always
+// answered, plus idempotency_replayed: true when an idempotency key
+// replayed an already-admitted operation instead of queueing new work — the
+// MCP counterpart of the HTTP route's Idempotency-Replayed header. The
+// embedded record's fields stay at the top level, and with the flag false
+// the field is omitted, so a call without a key answers exactly the record.
+type acceptedOperation struct {
+	*operation.Operation
+	IdempotencyReplayed bool `json:"idempotency_replayed,omitempty"`
 }
 
 // operationVisibleTo reports whether the principal on ctx may read an
@@ -295,23 +314,23 @@ func envKeysOnly(raw interface{}) []string {
 	return keys
 }
 
-func (b mcpBackend) Deploy(ctx context.Context, server, app, image, domain string, port int) (string, error) {
+func (b mcpBackend) Deploy(ctx context.Context, server, app, image, domain string, port int, idempotencyKey string) (string, error) {
 	// Route through the operation service exactly like the UI's deploy form:
 	// validated target, journaled, queued, cancelable (A19). The returned
 	// payload is the queued operation, not a completed deploy.
 	return b.enqueueMutation(ctx, operation.Request{
 		Kind: operation.KindDeploy, Mode: "ad-hoc",
 		Server: server, App: app, Image: image, Domain: domain, Port: port,
-	})
+	}, idempotencyKey)
 }
 
-func (b mcpBackend) Rollback(ctx context.Context, server, app string) (string, error) {
+func (b mcpBackend) Rollback(ctx context.Context, server, app, idempotencyKey string) (string, error) {
 	return b.enqueueMutation(ctx, operation.Request{
 		Kind: operation.KindRollback, Server: server, App: app,
-	})
+	}, idempotencyKey)
 }
 
-func (b mcpBackend) AppAction(ctx context.Context, server, app, action string) (string, error) {
+func (b mcpBackend) AppAction(ctx context.Context, server, app, action, idempotencyKey string) (string, error) {
 	switch action {
 	case "stop", "start", "restart":
 		// Container lifecycle goes through the operation service — the same
@@ -319,7 +338,7 @@ func (b mcpBackend) AppAction(ctx context.Context, server, app, action string) (
 		// journal, validation, or cancellation.
 		return b.enqueueMutation(ctx, operation.Request{
 			Kind: operation.KindAppLifecycle, Server: server, App: app, Action: action,
-		})
+		}, idempotencyKey)
 	default:
 		// Everything else (lock, unlock, maintenance on/off) delegates to
 		// the CLI, exactly like the UI.

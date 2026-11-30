@@ -26,15 +26,15 @@ func TestMCPMutationsRouteThroughOperations(t *testing.T) {
 	})
 	b := mcpBackend{s: s}
 
-	if out, err := b.Deploy(context.Background(), "prod", "web", "example/web:1", "web.test", 8080); err != nil {
+	if out, err := b.Deploy(context.Background(), "prod", "web", "example/web:1", "web.test", 8080, ""); err != nil {
 		t.Fatalf("deploy: %v", err)
 	} else if !strings.Contains(out, `"kind": "deploy"`) || !strings.Contains(out, `"id"`) {
 		t.Fatalf("deploy did not return an operation record: %s", out)
 	}
-	if _, err := b.Rollback(context.Background(), "prod", "web"); err != nil {
+	if _, err := b.Rollback(context.Background(), "prod", "web", ""); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if _, err := b.AppAction(context.Background(), "prod", "web", "restart"); err != nil {
+	if _, err := b.AppAction(context.Background(), "prod", "web", "restart", ""); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 
@@ -64,7 +64,7 @@ func TestMCPMutationsRouteThroughOperations(t *testing.T) {
 
 	// Unknown server is refused before admission.
 	before := len(s.operations.List("", "", 0))
-	if _, err := b.Deploy(context.Background(), "ghost", "web", "example/web:1", "", 0); err == nil {
+	if _, err := b.Deploy(context.Background(), "ghost", "web", "example/web:1", "", 0, ""); err == nil {
 		t.Fatal("deploy against an unknown server succeeded")
 	}
 	if _, err := b.SetEnv(context.Background(), "ghost", "web", "KEY", "v"); err == nil {
