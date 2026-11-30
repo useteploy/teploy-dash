@@ -91,8 +91,8 @@ func TestMCPGetOperationVisible(t *testing.T) {
 	assertAbsent(t, got, "admitted_server", "record")
 	assertAbsent(t, got, "admission_seq", "record")
 	actor, _ := got["actor"].(map[string]interface{})
-	if actor == nil || actor["label"] != "dana" || actor["kind"] != "sso" {
-		t.Fatalf("actor = %v, want the principal that queued it named", got["actor"])
+	if actor == nil || actor["kind"] != "sso" || actor["label"] != nil {
+		t.Fatalf("actor = %v, want only the person's kind", got["actor"])
 	}
 	assertAbsent(t, actor, "capabilities", "actor")
 	for _, withheld := range []string{outputMarker, "prod.ssh.example", sshUserMarker, dana.Subject} {
@@ -200,7 +200,7 @@ func TestOperationViewKeepsCredentialIDsAndDropsPersonIdentifiers(t *testing.T) 
 	withPerson.Actor = &operation.Actor{Kind: "sso", Subject: "oidc:example.com:dana", Label: "dana", Role: "editor", CapBasis: "preset", Capabilities: dana.Capabilities}
 	withPerson.IdempotencyPrincipal = "sso:oidc:example.com:dana"
 	data, _ = json.Marshal(operationView(&withPerson))
-	if strings.Contains(string(data), dana.Subject) || !strings.Contains(string(data), `"label":"dana"`) {
-		t.Fatalf("person actor view = %s, want the label and not the subject", data)
+	if strings.Contains(string(data), dana.Subject) || strings.Contains(string(data), `"dana"`) {
+		t.Fatalf("person actor view = %s, want neither the label nor the subject", data)
 	}
 }

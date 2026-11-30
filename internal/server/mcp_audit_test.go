@@ -295,8 +295,8 @@ func TestMCPEnvAuditRecordsFailuresWithoutTheValue(t *testing.T) {
 			t.Fatalf("env.set entry %d = %+v, want a failed outcome mentioning %q", i, set[i], want)
 		}
 	}
-	if !strings.Contains(set[1].Detail, "[REDACTED]") {
-		t.Fatalf("the value the CLI echoed back was not scrubbed: %+v", set[1])
+	if !strings.Contains(set[1].Detail, "output withheld") {
+		t.Fatalf("the CLI's output reached the audit entry: %+v", set[1])
 	}
 	unset := oneAudit(t, entries, "mcp.env.unset")
 	if !strings.Contains(unset.Detail, "failed: server not found: ghost") {

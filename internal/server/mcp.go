@@ -142,11 +142,13 @@ func (b mcpBackend) GetOperation(ctx context.Context, id string) (string, error)
 //     against (teploy_list_servers gives a metadata token name and host;
 //     the user is connection detail);
 //   - admission_seq — queue bookkeeping;
-//   - the admitting principal's identity beyond its display label, and its
-//     granted-at capability snapshot. A username or OIDC subject is
-//     person-level data, which the plan treats as its own permission
-//     separate from status; an MCP token's subject (mcp-token/<id>) is a
-//     credential id — the same one its audit entries carry — and stays.
+//   - a person's identity and every principal's granted-at capability
+//     snapshot. For a person only the kind (local, sso) is kept: the
+//     subject and the label are both person-level data (a local account's
+//     label is its username), which the plan treats as its own permission
+//     separate from status. An MCP token's subject and label
+//     (mcp-token/<id>, its name) identify a credential — the same id its
+//     audit entries carry — and stay.
 //
 // What remains carries no secret by construction: the request is the
 // redacted copy the operation service persists (template variables are
@@ -163,7 +165,7 @@ func operationView(op *operation.Operation) *operation.Operation {
 		actor := *op.Actor
 		actor.Capabilities, actor.Role, actor.CapBasis = nil, "", ""
 		if actor.Kind != "mcp" {
-			actor.Subject = ""
+			actor.Subject, actor.Label = "", ""
 		}
 		view.Actor = &actor
 	}
@@ -321,8 +323,18 @@ func (b mcpBackend) Deploy(ctx context.Context, server, app, image, domain strin
 	// payload is the queued operation, not a completed deploy.
 	return b.enqueueMutation(ctx, operation.Request{
 		Kind: operation.KindDeploy, Mode: "ad-hoc",
-		Server: server, App: app, Image: image, Domain: domain, Port: port,
+		Server: server, App: app, Image: image, Domain: domain, Port: deployPort(port),
 	}, idempotencyKey)
+}
+
+// deployPort applies the tool's documented default (80) before the request
+// is built, so an omitted port and an explicit 80 are the same request for
+// an idempotency key.
+func deployPort(port int) int {
+	if port == 0 {
+		return 80
+	}
+	return port
 }
 
 func (b mcpBackend) Rollback(ctx context.Context, server, app, idempotencyKey string) (string, error) {
@@ -341,6 +353,11 @@ func (b mcpBackend) AppAction(ctx context.Context, server, app, action, idempote
 			Kind: operation.KindAppLifecycle, Server: server, App: app, Action: action,
 		}, idempotencyKey)
 	case "maintenance on", "maintenance off":
+		// Refuse at once without a CLI, as the HTTP maintenance route does,
+		// instead of queueing an operation that can only fail.
+		if !b.s.cliInstalled() {
+			return "", cli.ErrNotInstalled
+		}
 		// Maintenance changes what an app serves, so it rides the operation
 		// service like the dashboard's maintenance buttons do (A19
 		// remainder): the same journaled, queued, cancelable path,
@@ -386,7 +403,7 @@ func (b mcpBackend) lockUnlock(ctx context.Context, server, app, action string) 
 // token, the target, the key and the outcome — never the value.
 func (b mcpBackend) SetEnv(ctx context.Context, server, app, key, value string) (string, error) {
 	out, err := b.setEnv(ctx, server, app, key, value)
-	b.s.auditMCP(ctx, "mcp.env.set", server+"/"+app, "key=%s; %s", key, auditOutcome(err, value))
+	b.s.auditMCP(ctx, "mcp.env.set", server+"/"+app, "key=%s; %s", key, envSetAuditOutcome(err))
 	return out, err
 }
 
@@ -405,7 +422,7 @@ func (b mcpBackend) setEnv(ctx context.Context, server, app, key, value string) 
 		return "", err
 	}
 	if _, err := cli.EnvSet(ctx, srv.Host, srv.User, app, key, value); err != nil {
-		return "", err
+		return "", envCLIError{err}
 	}
 	return fmt.Sprintf("set %s (applies on next deploy/restart)", key), nil
 }
@@ -477,6 +494,26 @@ func (s *Server) auditMCP(ctx context.Context, action, target, format string, ar
 		detail += "; token minted by " + tok.CreatedBy
 	}
 	s.alerts.audit.Append(audit.Entry{Actor: mcpAuditActor(tok), Action: action, Target: target, Detail: detail})
+}
+
+// envCLIError marks a failure reported by the CLI's env set. Its text is
+// the CLI's output, which may repeat the value in any form (trailing
+// newline dropped, one line of a PEM, quoted or truncated), so it never
+// reaches the audit log; the caller still gets it, having sent the value.
+type envCLIError struct{ err error }
+
+func (e envCLIError) Error() string { return e.err.Error() }
+func (e envCLIError) Unwrap() error { return e.err }
+
+// envSetAuditOutcome is auditOutcome for an env write: dash's own refusals
+// (no CLI, invalid name, config-owned key, unknown server) are recorded as
+// they read; a CLI failure is recorded without its text.
+func envSetAuditOutcome(err error) string {
+	var cliErr envCLIError
+	if errors.As(err, &cliErr) {
+		return "failed: the teploy CLI refused or failed (output withheld: it may repeat the value)"
+	}
+	return auditOutcome(err)
 }
 
 // auditOutcome renders a write's outcome for an audit entry: "ok", or the
