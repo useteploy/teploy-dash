@@ -9,15 +9,42 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/useteploy/teploy-dash/internal/cli"
 	"github.com/useteploy/teploy-dash/internal/mcp"
 	"github.com/useteploy/teploy-dash/internal/operation"
 )
+
+// recordingRunner is the stubbed CLI (one registered server, everything
+// else succeeds with empty output) that also remembers every argv it was
+// asked to run.
+type recordingRunner struct {
+	calls [][]string
+}
+
+func (r *recordingRunner) run(_ context.Context, args ...string) (*cli.Result, error) {
+	r.calls = append(r.calls, append([]string(nil), args...))
+	if len(args) >= 2 && args[0] == "server" && args[1] == "list" {
+		return &cli.Result{Stdout: `{"prod":{"host":"192.0.2.10","user":"deploy"}}`}, nil
+	}
+	return &cli.Result{}, nil
+}
+
+// ran reports whether the CLI was asked to run a command with this verb.
+func (r *recordingRunner) ran(verb string) bool {
+	for _, args := range r.calls {
+		if len(args) > 0 && args[0] == verb {
+			return true
+		}
+	}
+	return false
+}
 
 // outputMarker stands in for command output: it belongs to the view.logs
 // surface and must never appear in an operation record served over MCP.
@@ -34,6 +61,12 @@ const sshUserMarker = "ops-deploy-7391"
 // otherwise a terminal-state persist racing RemoveAll fails the test.
 func newMCPServer(t *testing.T, executor operation.Executor) *Server {
 	t.Helper()
+	return newMCPServerWith(t, executor, newCapsRunner())
+}
+
+// newMCPServerWith is newMCPServer with the CLI runner chosen by the test.
+func newMCPServerWith(t *testing.T, executor operation.Executor, runner func(context.Context, ...string) (*cli.Result, error)) *Server {
+	t.Helper()
 	if executor == nil {
 		executor = func(_ context.Context, _ operation.Command, emit func(operation.Stream, string)) (int, error) {
 			emit(operation.StreamStdout, outputMarker)
@@ -43,8 +76,14 @@ func newMCPServer(t *testing.T, executor operation.Executor) *Server {
 	s := New(Config{
 		DataDir:      t.TempDir(),
 		CLIInstalled: func() bool { return true },
-		CLIRunner:    newCapsRunner(),
+		CLIRunner:    runner,
 		OperationResolver: func(name string) (operation.Server, error) {
+			// Like the production resolver (resolveOperationServer): only
+			// registered names resolve, and anything else is refused by
+			// name before an operation can be admitted.
+			if name != "prod" {
+				return operation.Server{}, fmt.Errorf("server not found: %s", name)
+			}
 			return operation.Server{Name: name, Host: name + ".ssh.example", User: sshUserMarker}, nil
 		},
 		OperationExecutor: executor,

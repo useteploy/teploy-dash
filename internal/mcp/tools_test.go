@@ -107,7 +107,8 @@ func TestGetOperationArguments(t *testing.T) {
 // and only those tools do — a key sent to a synchronous write (lock, env)
 // is refused at the schema instead of being silently ignored.
 func TestIdempotencyKeyIsAdvertisedOnQueuedWritesOnly(t *testing.T) {
-	queued := []string{"teploy_deploy", "teploy_rollback", "teploy_restart", "teploy_stop", "teploy_start"}
+	queued := []string{"teploy_deploy", "teploy_rollback", "teploy_restart", "teploy_stop", "teploy_start",
+		"teploy_maintenance_on", "teploy_maintenance_off"}
 	synchronous := []string{"teploy_lock", "teploy_unlock", "teploy_set_env", "teploy_unset_env"}
 	tools := Tools(&fakeBackend{})
 	seen := map[string]bool{}
@@ -164,6 +165,8 @@ func TestIdempotencyKeyReachesTheBackend(t *testing.T) {
 		{"teploy_restart", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-44"}, "action restart web idem=run-44"},
 		{"teploy_stop", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-45"}, "action stop web idem=run-45"},
 		{"teploy_start", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-46"}, "action start web idem=run-46"},
+		{"teploy_maintenance_on", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-47"}, "action maintenance on web idem=run-47"},
+		{"teploy_maintenance_off", map[string]interface{}{"server": "s1", "app": "web", "idempotency_key": "run-48"}, "action maintenance off web idem=run-48"},
 		// No key: today's call, unchanged.
 		{"teploy_deploy", map[string]interface{}{"server": "s1", "app": "web", "image": "nginx:latest"}, "deploy web nginx:latest"},
 	}

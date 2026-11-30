@@ -332,8 +332,8 @@ func Tools(b Backend) []Tool {
 		simpleAction("teploy_start", "Start an app's stopped containers.", "start", false, caps.ExecuteDeploy, true, b),
 		simpleAction("teploy_lock", "Acquire the deploy lock for an app (blocks other deploys).", "lock", false, caps.ExecuteDeploy, false, b),
 		simpleAction("teploy_unlock", "Release an app's deploy lock.", "unlock", false, caps.ExecuteDeploy, false, b),
-		simpleAction("teploy_maintenance_on", "Enable maintenance mode (serves a maintenance page).", "maintenance on", false, caps.ExecuteDeploy, false, b),
-		simpleAction("teploy_maintenance_off", "Disable maintenance mode.", "maintenance off", false, caps.ExecuteDeploy, false, b),
+		simpleAction("teploy_maintenance_on", "Enable maintenance mode (serves a maintenance page). Queues the same operation the dashboard's maintenance switch does; follow it with teploy_get_operation.", "maintenance on", false, caps.ExecuteDeploy, true, b),
+		simpleAction("teploy_maintenance_off", "Disable maintenance mode. Queues the same operation the dashboard's maintenance switch does; follow it with teploy_get_operation.", "maintenance off", false, caps.ExecuteDeploy, true, b),
 		{
 			Name:        "teploy_set_env",
 			Description: "Set an environment variable for an app (applies on next deploy/restart).",

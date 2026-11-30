@@ -339,23 +339,39 @@ func (b mcpBackend) AppAction(ctx context.Context, server, app, action, idempote
 		return b.enqueueMutation(ctx, operation.Request{
 			Kind: operation.KindAppLifecycle, Server: server, App: app, Action: action,
 		}, idempotencyKey)
-	default:
-		// Everything else (lock, unlock, maintenance on/off) delegates to
-		// the CLI, exactly like the UI.
+	case "maintenance on", "maintenance off":
+		// Maintenance changes what an app serves, so it rides the operation
+		// service like the dashboard's maintenance buttons do (A19
+		// remainder): the same journaled, queued, cancelable path,
+		// attributed to the token and reportable with teploy_get_operation.
+		// It used to call the CLI directly — no journal, no cancellation, no
+		// actor, and nothing for an agent to poll.
+		return b.enqueueMutation(ctx, operation.Request{
+			Kind: operation.KindMaintenance, Server: server, App: app,
+			Action: strings.TrimPrefix(action, "maintenance "),
+		}, idempotencyKey)
+	case "lock", "unlock":
+		// The deploy lock is a quick, synchronous CLI call — the same one
+		// the dashboard's lock buttons make — not an operation.
 		if !b.s.cliInstalled() {
 			return "", cli.ErrNotInstalled
 		}
 		if _, err := b.resolveServer(server); err != nil {
 			return "", err
 		}
-		result, err := b.s.cliAppRun(ctx, server, app, strings.Fields(action)...)
+		result, err := b.s.cliAppRun(ctx, server, app, action)
 		if err != nil {
 			return "", err
 		}
+		// The lock state is part of the fleet view; drop the cache the
+		// dashboard's own lock handlers drop.
+		b.s.fleet.invalidate()
 		if strings.TrimSpace(result.Stdout) == "" {
 			return fmt.Sprintf("%s: ok", action), nil
 		}
 		return result.Stdout, nil
+	default:
+		return "", fmt.Errorf("unsupported app action %q", action)
 	}
 }
 
