@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/useteploy/teploy-dash/internal/audit"
 	"github.com/useteploy/teploy-dash/internal/caps"
 	"github.com/useteploy/teploy-dash/internal/cli"
 	"github.com/useteploy/teploy-dash/internal/mcp"
@@ -353,29 +354,43 @@ func (b mcpBackend) AppAction(ctx context.Context, server, app, action, idempote
 	case "lock", "unlock":
 		// The deploy lock is a quick, synchronous CLI call — the same one
 		// the dashboard's lock buttons make — not an operation.
-		if !b.s.cliInstalled() {
-			return "", cli.ErrNotInstalled
-		}
-		if _, err := b.resolveServer(server); err != nil {
-			return "", err
-		}
-		result, err := b.s.cliAppRun(ctx, server, app, action)
-		if err != nil {
-			return "", err
-		}
-		// The lock state is part of the fleet view; drop the cache the
-		// dashboard's own lock handlers drop.
-		b.s.fleet.invalidate()
-		if strings.TrimSpace(result.Stdout) == "" {
-			return fmt.Sprintf("%s: ok", action), nil
-		}
-		return result.Stdout, nil
+		out, err := b.lockUnlock(ctx, server, app, action)
+		b.s.auditMCP(ctx, "mcp.app."+action, server+"/"+app, "%s", auditOutcome(err))
+		return out, err
 	default:
 		return "", fmt.Errorf("unsupported app action %q", action)
 	}
 }
 
+func (b mcpBackend) lockUnlock(ctx context.Context, server, app, action string) (string, error) {
+	if !b.s.cliInstalled() {
+		return "", cli.ErrNotInstalled
+	}
+	if _, err := b.resolveServer(server); err != nil {
+		return "", err
+	}
+	result, err := b.s.cliAppRun(ctx, server, app, action)
+	if err != nil {
+		return "", err
+	}
+	// The lock state is part of the fleet view; drop the cache the
+	// dashboard's own lock handlers drop.
+	b.s.fleet.invalidate()
+	if strings.TrimSpace(result.Stdout) == "" {
+		return fmt.Sprintf("%s: ok", action), nil
+	}
+	return result.Stdout, nil
+}
+
+// SetEnv writes one environment variable. Every attempt is audited (D): the
+// token, the target, the key and the outcome — never the value.
 func (b mcpBackend) SetEnv(ctx context.Context, server, app, key, value string) (string, error) {
+	out, err := b.setEnv(ctx, server, app, key, value)
+	b.s.auditMCP(ctx, "mcp.env.set", server+"/"+app, "key=%s; %s", key, auditOutcome(err, value))
+	return out, err
+}
+
+func (b mcpBackend) setEnv(ctx context.Context, server, app, key, value string) (string, error) {
 	if !b.s.cliInstalled() {
 		return "", cli.ErrNotInstalled
 	}
@@ -395,7 +410,14 @@ func (b mcpBackend) SetEnv(ctx context.Context, server, app, key, value string) 
 	return fmt.Sprintf("set %s (applies on next deploy/restart)", key), nil
 }
 
+// UnsetEnv removes one environment variable. Audited like SetEnv.
 func (b mcpBackend) UnsetEnv(ctx context.Context, server, app, key string) (string, error) {
+	out, err := b.unsetEnv(ctx, server, app, key)
+	b.s.auditMCP(ctx, "mcp.env.unset", server+"/"+app, "key=%s; %s", key, auditOutcome(err))
+	return out, err
+}
+
+func (b mcpBackend) unsetEnv(ctx context.Context, server, app, key string) (string, error) {
 	if !b.s.cliInstalled() {
 		return "", cli.ErrNotInstalled
 	}
@@ -413,6 +435,65 @@ func (b mcpBackend) UnsetEnv(ctx context.Context, server, app, key string) (stri
 		return "", err
 	}
 	return fmt.Sprintf("unset %s", key), nil
+}
+
+// ── audit ────────────────────────────────────────────────────────────────
+//
+// MCP writes leave durable entries in the audit store the dashboard's HTTP
+// writes use (alerting.go: auditf). The token is the actor — by the same
+// mcp-token/<id> subject its operations carry, so an entry and the operation
+// it concerns name the same credential — and, when the token recorded who
+// minted it, that account is named too: the trail leads from the action to
+// the credential and to the account that delegated it. An entry never
+// carries an env value or a token plaintext.
+
+// mcpAuditActor is how a token appears as the actor of an audit entry.
+func mcpAuditActor(tok *mcp.Token) string {
+	if tok == nil {
+		// Only possible for a backend call that did not come through the
+		// MCP handler; recorded as what it is rather than skipped.
+		return "mcp-token/(none on context)"
+	}
+	if tok.Name != "" {
+		return fmt.Sprintf("mcp-token/%s (%s)", tok.ID, tok.Name)
+	}
+	return "mcp-token/" + tok.ID
+}
+
+// auditMCP appends one entry for an action performed through an MCP tool
+// call. format and args describe the target and the outcome; the caller is
+// responsible for scrubbing what must not be stored (auditOutcome does it
+// for an error that may repeat a secret back).
+func (s *Server) auditMCP(ctx context.Context, action, target, format string, args ...any) {
+	if s.alerts.audit == nil {
+		return
+	}
+	var tok *mcp.Token
+	if t, ok := mcp.TokenFromContext(ctx); ok {
+		tok = &t
+	}
+	detail := fmt.Sprintf(format, args...)
+	if tok != nil && tok.CreatedBy != "" {
+		detail += "; token minted by " + tok.CreatedBy
+	}
+	s.alerts.audit.Append(audit.Entry{Actor: mcpAuditActor(tok), Action: action, Target: target, Detail: detail})
+}
+
+// auditOutcome renders a write's outcome for an audit entry: "ok", or the
+// failure with every secret replaced by [REDACTED] — a CLI error may repeat
+// what it was given — then cleaned for storage (sanitizeDomainError strips
+// URL credentials and control characters and bounds the length).
+func auditOutcome(err error, secrets ...string) string {
+	if err == nil {
+		return "ok"
+	}
+	message := err.Error()
+	for _, secret := range secrets {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "[REDACTED]")
+		}
+	}
+	return "failed: " + sanitizeDomainError(message)
 }
 
 // initMCP wires the token store, MCP handler, and token-management routes.
@@ -476,15 +557,21 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 		var plaintext string
 		var t mcp.Token
 		var err error
-		if len(body.Capabilities) > 0 {
-			plaintext, t, err = s.mcpTokens.CreateWithCapabilities(strings.TrimSpace(body.Name), body.Capabilities)
-		} else {
-			plaintext, t, err = s.mcpTokens.Create(strings.TrimSpace(body.Name), body.ReadOnly)
+		capabilities := body.Capabilities
+		if len(capabilities) == 0 {
+			capabilities = mcp.DefaultCapabilities(body.ReadOnly)
 		}
+		// The account on the request is recorded on the token (attribution
+		// for its audit trail) and is the actor of the entry below.
+		plaintext, t, err = s.mcpTokens.Mint(strings.TrimSpace(body.Name), capabilities, requestActor(r))
 		if err != nil {
 			writeError(w, err.Error())
 			return
 		}
+		// D: the mint is audited — who, which token (id and name), what it
+		// may do. The plaintext is in this response and nowhere else.
+		s.auditf(r, "mcp.token.create", "mcp-token/"+t.ID, "name=%q read_only=%v capabilities=%s",
+			t.Name, t.ReadOnly, strings.Join(t.CapabilitySet().Sorted(), " "))
 		// The plaintext appears exactly once, in this response.
 		writeData(w, map[string]interface{}{
 			"id": t.ID, "name": t.Name, "read_only": t.ReadOnly,
@@ -510,9 +597,13 @@ func (s *Server) handleMCPTokenDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "token id required")
 		return
 	}
+	// Look the token up first so the audit entry can name it.
+	record, _ := s.mcpTokens.Lookup(id)
 	if err := s.mcpTokens.Delete(id); err != nil {
+		s.auditf(r, "mcp.token.revoke", "mcp-token/"+id, "name=%q; %s", record.Name, auditOutcome(err))
 		writeError(w, err.Error())
 		return
 	}
+	s.auditf(r, "mcp.token.revoke", "mcp-token/"+id, "name=%q; revoked", record.Name)
 	writeData(w, map[string]bool{"ok": true})
 }

@@ -42,10 +42,16 @@ import (
 // minted (or re-minted) with view.logs. Tokens minted after X03 always
 // record their set.
 type Token struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Hash         string    `json:"hash"` // hex sha256 of the plaintext
-	ReadOnly     bool      `json:"read_only"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Hash     string `json:"hash"` // hex sha256 of the plaintext
+	ReadOnly bool   `json:"read_only"`
+	// CreatedBy names the account that minted the token — the audit trail's
+	// actor label (a username, "local" on a dashboard without accounts), so
+	// an action performed with the token can be traced to who delegated it.
+	// Attribution only: it grants nothing. Empty on tokens minted before the
+	// field existed.
+	CreatedBy    string    `json:"created_by,omitempty"`
 	Capabilities []string  `json:"capabilities,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	LastUsed     time.Time `json:"last_used,omitempty"`
@@ -95,23 +101,36 @@ func NewTokenStore(dataDir string) (*TokenStore, error) {
 
 const tokenPrefix = "tpd_"
 
-// Create mints a new token and returns its plaintext (shown once) and
-// record. X03 default capability sets are recorded explicitly at mint:
-// the operator preset minus secrets for full tokens (metadata reads, deploy
-// and mutate actions, logs — NO value revelation; no MCP tool returns
-// secret values), metadata-only for read-only tokens.
-func (s *TokenStore) Create(name string, readOnly bool) (string, Token, error) {
+// DefaultCapabilities is the set a token gets when no explicit list is
+// given: the operator preset minus secrets for a full token (metadata reads,
+// deploy and mutate actions, logs — NO value revelation; no MCP tool returns
+// secret values), view.metadata alone for a read-only token.
+func DefaultCapabilities(readOnly bool) []string {
 	defaults := caps.OperatorDefault()
 	if readOnly {
 		defaults = caps.ViewerDefault()
 	}
-	return s.CreateWithCapabilities(name, defaults.Sorted())
+	return defaults.Sorted()
 }
 
-// CreateWithCapabilities mints a token with an EXPLICIT capability set.
-// An empty set is rejected: it would round-trip through the omitted JSON
-// field back to the legacy full default — a silent widening.
+// Create mints a token with the default capability set for its read-only
+// flag, by an unknown creator.
+func (s *TokenStore) Create(name string, readOnly bool) (string, Token, error) {
+	return s.CreateWithCapabilities(name, DefaultCapabilities(readOnly))
+}
+
+// CreateWithCapabilities mints a token with an EXPLICIT capability set, by
+// an unknown creator. See Mint for the rules.
 func (s *TokenStore) CreateWithCapabilities(name string, capabilities []string) (string, Token, error) {
+	return s.Mint(name, capabilities, "")
+}
+
+// Mint is the one mint path: a token with an EXPLICIT capability set,
+// created by createdBy ("" when unknown; see Token.CreatedBy). An empty set
+// is rejected: it would round-trip through the omitted JSON field back to
+// the legacy full default — a silent widening. The plaintext is returned
+// here and only here; the store keeps its hash.
+func (s *TokenStore) Mint(name string, capabilities []string, createdBy string) (string, Token, error) {
 	if name == "" {
 		return "", Token{}, fmt.Errorf("token name is required")
 	}
@@ -137,6 +156,7 @@ func (s *TokenStore) CreateWithCapabilities(name string, capabilities []string) 
 		Name:         name,
 		Hash:         hashToken(plaintext),
 		ReadOnly:     !granted.Allow(caps.ExecuteDeploy) && !granted.Allow(caps.ExecuteMutate),
+		CreatedBy:    createdBy,
 		Capabilities: caps.Normalize(capabilities),
 		CreatedAt:    time.Now().UTC(),
 	}
@@ -160,6 +180,18 @@ func (s *TokenStore) List() []Token {
 	copy(out, s.tokens)
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
+}
+
+// Lookup returns the record of the token with this id.
+func (s *TokenStore) Lookup(id string) (Token, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.tokens {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return Token{}, false
 }
 
 // Delete revokes a token by id. The candidate slice is persisted BEFORE the
