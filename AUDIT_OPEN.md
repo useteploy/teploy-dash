@@ -10,6 +10,50 @@ Open items: 0 P2 improvements, deferred findings (design/architecture)
 listed per pass below, 2 upstream (teploy-cli) items (both already fixed and
 adopted), plus recorded residuals inside partially-fixed findings.
 
+## 2026-11-30 Release 1.1 / lane 1.1 — MCP writes retry-safe, observable, audited
+
+Branch `feat/mcp-ops-audit` (plan `_internal/PRODUCT_API_MCP_PLAN.md`,
+Release 1.1 lane 1.1 and Release 0.3 item 0.3). Built:
+
+- `teploy_get_operation`: one operation's record by id under `view.metadata`
+  (the capability the HTTP read requires); an unknown id and one the token
+  may not see answer the same not-found. The view drops the admitted SSH
+  host/user, the admission sequence, and the admitting principal's subject
+  (a person's identifier) and granted-at capability snapshot; an MCP
+  token's `mcp-token/<id>` subject stays, as the id its audit entries carry.
+- Optional `idempotency_key` on deploy, rollback, restart, stop, start and
+  maintenance on/off — the operation service's own mechanism, resolved in
+  the token's namespace. Closes the A19 residual and the A13 / D02
+  "MCP key-passing" residuals.
+- MCP maintenance rides the operation service like the dashboard's switch
+  (journaled, cancelable, attributed to the token).
+- Durable audit entries (`mcp.env.set`, `mcp.env.unset`, `mcp.app.lock`,
+  `mcp.app.unlock`, `mcp.token.create`, `mcp.token.revoke`) in the store the
+  HTTP writes use; tokens record the account that minted them
+  (`created_by`). An env entry never carries the value.
+- Release 0.3: the legacy read-only MCP token narrowing (no logs since
+  v0.1.17) is documented and pinned by test, instead of being described as
+  "exact prior behaviour".
+
+Open / recorded from this lane:
+
+- **The queued MCP write tools return the full operation record**, as they
+  always have: `admitted_server` (SSH host and user) and the actor's
+  granted-at capability snapshot included — more than `teploy_get_operation`
+  gives a `view.metadata` reader. Left unchanged here (documented shape of
+  existing callers); narrowing it is a small additive change if wanted.
+- **MCP lock/unlock and env writes are still direct CLI calls**, as the
+  dashboard's own are (the A15 residual stands). They are audited now. The
+  env path calls the package-level delegate (`cli.EnvSet` / `EnvUnset`),
+  not the injected runner, so the `CLIRunner` test seam does not cover it;
+  its tests put a script on PATH instead.
+- **MCP tokens still have no server or app scope and no expiry** (Release
+  2). `operationVisibleTo` (internal/server/mcp.go) is the one predicate a
+  scope extends.
+- **A refused token mint is not audited** (nothing changes when validation
+  refuses a name or capability); every successful mint and every revoke
+  outcome is.
+
 ## 2026-11-05 Programme B (siblings, Observe connect, group suggestions) — deferred and recorded residuals
 
 Branch `programme-b-dash` (plan `_internal/DASH_AUTOCONFIG_PLAN_2026-11-03.md`
@@ -498,8 +542,11 @@ landed in commits fba6510, 26c2cde, a9df8f0, b180687, 0c29c95, c71cf97,
   per-PRINCIPAL budget carving (needs the role/policy matrix) and the
   monitor outbox scheduler restructure; the generation fence (pass 4/5)
   covers the common interleavings.
-- A19 (residual) - MCP idempotency keys scoped per token: additive protocol
-  change; requires client coordination.
+- A19 (residual) - FIXED 2026-11-30 (branch `feat/mcp-ops-audit`): the MCP
+  writes that queue an operation take an optional `idempotency_key`, handed
+  to the operation service's own mechanism in the token's namespace
+  (`mcp:mcp-token/<id>`); no key keeps the old behaviour. See the
+  2026-11-30 section at the top.
 - A21 (residual) - strict per-tool DTO decoding and full JSON-RPC envelope
   validation: the hand-rolled transport is deliberately minimal; full
   conformance testing belongs with A24's transport decision.
@@ -757,8 +804,8 @@ dash side was ours to do.
 - A13 - actor-attribution fields LANDED in the residual cluster session
   (see pass-6 A27). Idempotency keys namespaced per principal LANDED
   2026-09-22 (see the D02 section below); wiring a key through the MCP
-  surface remains additive client coordination (tokens already carry their
-  own namespace the moment a tool starts sending one).
+  surface LANDED 2026-11-30 (branch `feat/mcp-ops-audit`: the optional
+  `idempotency_key` on the queued MCP writes).
 - A15 (residual) - routing env/kv/lock mutations through the operation
   queue and unifying template-vs-app lock targets: single-mutation-boundary
   redesign; the env/kv direct paths are single SSH round trips with typed
@@ -1457,8 +1504,8 @@ frontend work); terminal-outcome repair queue (R22/F021 family); receipt
 coverage for rollback/template_install/manifest_apply/app_lifecycle/
 maintenance; sequential startup reconciliation + needs-manual-check
 backoff; re-reconcile surface for terminal records and the cancel_requested
-recovery path (A09); MCP key-passing adoption (additive, client
-coordination).
+recovery path (A09); MCP key-passing adoption LANDED 2026-11-30 (branch
+`feat/mcp-ops-audit`).
 
 ## 2026-09-22 D01 second slice — fleet UI depth (A37, UI half)
 

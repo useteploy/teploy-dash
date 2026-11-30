@@ -629,11 +629,30 @@ claude mcp add teploy --transport http \
 
 Tools: `teploy_list_apps`, `teploy_get_app`, `teploy_app_logs`,
 `teploy_list_servers`, `teploy_list_monitors`, `teploy_list_env_keys`
-(names only — values never cross the MCP boundary), plus actions
-`teploy_deploy`, `teploy_rollback`, `teploy_restart`, `teploy_stop`,
-`teploy_start`, `teploy_lock`/`unlock`, `teploy_maintenance_on`/`off`,
-`teploy_set_env`, `teploy_unset_env`. Tokens are 256-bit secrets stored
-hashed in the dash data dir; revocation is immediate.
+(names only — values never cross the MCP boundary) and `teploy_get_operation`
+(one operation's status, target, timestamps and error summary, by id — poll
+it after a write to learn the outcome; command output is not included), plus
+actions `teploy_deploy`, `teploy_rollback`, `teploy_restart`, `teploy_stop`,
+`teploy_start`, `teploy_maintenance_on`/`off` (each queues the same
+operation the dashboard's button does, attributed to the token),
+`teploy_lock`/`unlock`, `teploy_set_env`, `teploy_unset_env`. Tokens are
+256-bit secrets stored hashed in the dash data dir; revocation is immediate.
+
+**Retrying a write.** The tools that queue an operation — deploy, rollback,
+restart, stop, start, maintenance on/off — take an optional
+`idempotency_key` (up to 255 characters). It is the same mechanism as the
+HTTP API's `Idempotency-Key` header: the same key with the same arguments
+returns the already-queued operation (with `"idempotency_replayed": true`)
+instead of queueing a second one, and the same key with different arguments
+is a conflict. Keys are scoped per token and honored for
+`TEPLOY_DASH_IDEMPOTENCY_WINDOW` (24 hours by default). Without a key every
+call queues new work, as before.
+
+**Audit.** Every MCP env set or unset, lock and unlock, and every token
+minted or revoked, is written to the dashboard's audit trail
+(`GET /api/audit`): the token (by id and name, and the account that minted
+it), the target, and whether it succeeded. An entry never contains an env
+value or a token's plaintext.
 
 ## Public status page
 
@@ -836,7 +855,7 @@ so the direct role claim is available here and takes precedence over groups.
 | GET | `/api/alerts/deliveries` | Recent alert deliveries (delivered, pending, dead-lettered, suppressed) and per-channel health. `view.metadata`. |
 | GET / POST | `/api/alerts/silences` | Active silences / create `{scope: all\|app\|monitor, target, reason, duration_minutes}`. POST is `execute.mutate`. |
 | DELETE | `/api/alerts/silences/{id}` | End a silence. `execute.mutate`. |
-| GET | `/api/audit` | Audit trail of alerting changes (channels, tests, heartbeats, silences). `administer.credentials`. |
+| GET | `/api/audit` | Audit trail of alerting changes (channels, tests, heartbeats, silences), MCP writes (env set/unset, lock, unlock) and MCP token mint/revoke. `administer.credentials`. |
 | GET / POST / HEAD | `/api/push/{token}` | Push monitor ping (no session; the token is the credential; 12/min per token, and 30 unknown-token misses/min per address). `?status=down&msg=...` records a failure. |
 | GET | `/api/monitors/{id}/push-url` | A push monitor's secret ping path (audited). `execute.mutate`; the monitor list and detail omit `push_token` for readers without it. |
 | GET / POST | `/api/sources` | List / register git sources (D04): `{forge, clone_url, default_branch?, credential_ref?, display_name?}` — `forge` is `github`/`forgejo`/`gitea`/`gitlab`/`generic`; the clone URL is canonicalized (credentials stripped, scp/ssh forms folded onto https, `.git` dropped) and identity is forge + URL, so same-named repos on two forges never collide. Create returns the webhook secret exactly once. |
@@ -900,7 +919,9 @@ set: the default is the operator preset minus secrets (`view.metadata`,
 `execute.deploy`, `execute.mutate`, `view.logs` — no MCP tool returns secret
 values); read-only tokens get `view.metadata`. `POST /api/mcp-tokens`
 accepts an explicit `capabilities` array. A tool is listed and callable only
-when the token holds its capability; refusals name it. Tokens minted before
+when the token holds its capability; refusals name it. Minting and revoking a
+token is audited, and a token records the account that minted it, so its
+writes can be traced to who delegated them. Tokens minted before
 the matrix (no recorded set) derive one from their read-only flag: a full
 token gets the operator preset minus secrets; a read-only token gets
 `view.metadata` only. That is a narrowing for read-only tokens, in place
