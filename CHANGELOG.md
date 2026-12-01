@@ -4,6 +4,30 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Added
+
+- **MCP: optional token expiry.** `POST /api/mcp-tokens` and Settings → MCP
+  now accept an optional expiry (`expires_at` RFC3339 or `expires_in` such as
+  `24h`, `7d`, `30d`, `90d`, `365d`). Expired tokens are rejected with `401`
+  on every MCP request. Existing tokens keep working with no expiry and are
+  labelled `no expiry` in the Settings → MCP token list.
+- **MCP: optional server and app scope.** `POST /api/mcp-tokens` and
+  Settings → MCP now accept optional `servers` (whole-server grants) and
+  `apps` (`server/app` pairs). Unscoped tokens behave identically to before.
+  A scoped token sees only in-scope servers, apps, and fleet monitors in list
+  tools; every target-taking tool (reads, writes, logs, and
+  `teploy_get_operation` via `operationVisibleTo`) refuses out-of-scope
+  targets with the same not-found error an unknown target receives; and
+  idempotency replay never returns an out-of-scope operation.
+- **MCP: mint audit records expiry and scope.** `mcp.token.create` entries in
+  `GET /api/audit` now include the token's expiry (`expires_at=<RFC3339>` or
+  `none`) and target scope (`scope=all` or the scoped servers/apps).
+- **Settings: dismissible legacy `reveal.secrets` notice for admins.** When
+  any legacy-profile non-admin account (viewer or editor) still holds
+  `reveal.secrets`, Settings shows admins a dismissible notice naming those
+  accounts and linking to **Narrow to preset**. No permissions are changed
+  automatically.
+
 ## [0.1.29] - 2026-11-30
 
 ### Added

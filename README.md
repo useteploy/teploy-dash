@@ -648,10 +648,23 @@ is a conflict. Keys are scoped per token and honored for
 `TEPLOY_DASH_IDEMPOTENCY_WINDOW` (24 hours by default). Without a key every
 call queues new work, as before.
 
+**Expiry and server/app scope.** Tokens can optionally be minted with an
+expiry (`expires_at` as RFC3339 or `expires_in` such as `24h`, `7d`, `30d`,
+`90d`, `365d`) and/or a target scope: a `servers` list (whole-server grants,
+covering every app on those servers) and/or an `apps` list of `server/app`
+pairs (combined as a union). Existing tokens have no expiry, remain unscoped,
+keep working as before, and are labelled `no expiry` in Settings → MCP.
+Expired tokens are rejected with `401` on every MCP request. A scoped token
+sees only in-scope servers, apps, and fleet monitors in list tools; every
+target-taking tool (reads, writes, logs, and `teploy_get_operation`) refuses
+out-of-scope targets with the same not-found error an unknown target produces,
+and idempotency replay never returns an out-of-scope operation.
+
 **Audit.** Every MCP env set or unset, lock and unlock, and every token
 minted or revoked, is written to the dashboard's audit trail
 (`GET /api/audit`): the token (by id and name, and the account that minted
-it), the target, and whether it succeeded. An entry never contains an env
+it), the target, and whether it succeeded — and on mint, the token's
+capabilities, expiry, and target scope. An entry never contains an env
 value or a token's plaintext.
 
 ## Public status page
@@ -909,19 +922,28 @@ only; values need `reveal.secrets`.
 exact previous permissions under a `legacy` profile (viewers keep value
 reads, editors keep restore runs) — never silently narrowed, never silently
 widened. Settings → Users lists every account with its profile and effective
-capabilities; **Narrow to preset** is the explicit act that moves an account
-onto its role's preset (effective on live sessions immediately). New accounts
-start on presets. `PUT /api/users/{u}` with an explicit `capabilities` list
-stores a custom set (empty = locked account).
+capabilities, and Settings shows admins a dismissible notice whenever a
+legacy-profile non-admin account still holds `reveal.secrets` with links to
+**Narrow to preset**; **Narrow to preset** is the explicit act that moves an
+account onto its role's preset (effective on live sessions immediately). New
+accounts start on presets. `PUT /api/users/{u}` with an explicit `capabilities`
+list stores a custom set (empty = locked account).
 
 **MCP tokens.** Tokens minted after the matrix carry an explicit capability
 set: the default is the operator preset minus secrets (`view.metadata`,
 `execute.deploy`, `execute.mutate`, `view.logs` — no MCP tool returns secret
 values); read-only tokens get `view.metadata`. `POST /api/mcp-tokens`
-accepts an explicit `capabilities` array. A tool is listed and callable only
-when the token holds its capability; refusals name it. Minting and revoking a
-token is audited, and a token records the account that minted it, so its
-writes can be traced to who delegated them. Tokens minted before
+accepts an explicit `capabilities` array, optional expiry (`expires_at` or
+`expires_in`), and optional target scope (`servers` and/or `apps` as
+`server/app` pairs). A tool is listed and callable only
+when the token holds its capability; refusals name it. Expired tokens are
+refused on every MCP request, and scoped tokens see and act only on their
+in-scope targets (returning not-found for out-of-scope targets and never
+replaying out-of-scope operations). Minting and revoking a
+token is audited (including expiry and scope on mint), and a token records the
+account that minted it, so its writes can be traced to who delegated them.
+Existing tokens without an expiry keep working and are labelled `no expiry`.
+Tokens minted before
 the matrix (no recorded set) derive one from their read-only flag: a full
 token gets the operator preset minus secrets; a read-only token gets
 `view.metadata` only. That is a narrowing for read-only tokens, in place
