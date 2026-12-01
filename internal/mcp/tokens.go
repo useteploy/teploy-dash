@@ -20,7 +20,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,10 +54,125 @@ type Token struct {
 	// an action performed with the token can be traced to who delegated it.
 	// Attribution only: it grants nothing. Empty on tokens minted before the
 	// field existed.
-	CreatedBy    string    `json:"created_by,omitempty"`
-	Capabilities []string  `json:"capabilities,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	LastUsed     time.Time `json:"last_used,omitempty"`
+	CreatedBy    string   `json:"created_by,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	// Servers and Apps are optional target scope restrictions. When both are
+	// empty, the token is unscoped (all servers and apps, exact prior
+	// behaviour). When either is set, a target (server, app) is in scope iff
+	// server is listed in Servers OR "server/app" is listed in Apps; a
+	// server-only target (empty app) is in scope iff server is in Servers; a
+	// server appears in teploy_list_servers iff it is in Servers or hosts at
+	// least one entry in Apps.
+	Servers   []string   `json:"servers,omitempty"`
+	Apps      []string   `json:"apps,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	LastUsed  time.Time  `json:"last_used,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// Expired reports whether the token has an expiry that has passed at now.
+// Tokens without an expiry (nil or zero ExpiresAt) never expire.
+func (t Token) Expired(now time.Time) bool {
+	return t.ExpiresAt != nil && !t.ExpiresAt.IsZero() && !now.Before(*t.ExpiresAt)
+}
+
+// IsScoped reports whether the token carries any server or app scope
+// restriction. Existing tokens with neither field set are unscoped.
+func (t Token) IsScoped() bool {
+	return len(t.Servers) > 0 || len(t.Apps) > 0
+}
+
+// AllowsServer reports whether the token permits server-wide access to server
+// (e.g. any app on server, or server-only operations with no app).
+func (t Token) AllowsServer(server string) bool {
+	if !t.IsScoped() {
+		return true
+	}
+	if server == "" {
+		return false
+	}
+	for _, s := range t.Servers {
+		if s == server {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsApp reports whether the token permits access to (server, app).
+func (t Token) AllowsApp(server, app string) bool {
+	if !t.IsScoped() {
+		return true
+	}
+	if server == "" || app == "" {
+		return false
+	}
+	if t.AllowsServer(server) {
+		return true
+	}
+	for _, entry := range t.Apps {
+		s, a, ok := strings.Cut(entry, "/")
+		if ok && s == server && a == app && a != "" && !strings.Contains(a, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsTarget reports whether the token permits access to (server, app).
+// An app-level target (app != "") matches either a whole-server grant or a
+// specific "server/app" grant; a server-only target (app == "") requires a
+// whole-server grant (or an unscoped token).
+func (t Token) AllowsTarget(server, app string) bool {
+	if !t.IsScoped() {
+		return true
+	}
+	if server == "" {
+		return false
+	}
+	if app == "" {
+		return t.AllowsServer(server)
+	}
+	return t.AllowsApp(server, app)
+}
+
+// CanSeeServer reports whether server should be visible to this token in
+// server listings: true if the token is unscoped, lists server in Servers, or
+// lists at least one app on server in Apps.
+func (t Token) CanSeeServer(server string) bool {
+	if !t.IsScoped() {
+		return true
+	}
+	if server == "" {
+		return false
+	}
+	if t.AllowsServer(server) {
+		return true
+	}
+	for _, entry := range t.Apps {
+		s, a, ok := strings.Cut(entry, "/")
+		if ok && s == server && a != "" && !strings.Contains(a, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneToken(t Token) Token {
+	if t.Capabilities != nil {
+		t.Capabilities = append([]string(nil), t.Capabilities...)
+	}
+	if t.Servers != nil {
+		t.Servers = append([]string(nil), t.Servers...)
+	}
+	if t.Apps != nil {
+		t.Apps = append([]string(nil), t.Apps...)
+	}
+	if t.ExpiresAt != nil {
+		exp := *t.ExpiresAt
+		t.ExpiresAt = &exp
+	}
+	return t
 }
 
 // CapabilitySet resolves the token's effective capabilities. A legacy (nil
@@ -81,6 +199,33 @@ type TokenStore struct {
 	mu            sync.Mutex
 	tokens        []Token
 	lastUsedFlush time.Time
+	now           func() time.Time
+}
+
+func (s *TokenStore) clock() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Now returns the current UTC time from the store's clock.
+func (s *TokenStore) Now() time.Time {
+	s.mu.Lock()
+	fn := s.now
+	s.mu.Unlock()
+	if fn != nil {
+		return fn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// SetClock replaces the clock used for expiry checks and mint timestamps
+// (intended for deterministic tests). Passing nil restores time.Now.
+func (s *TokenStore) SetClock(fn func() time.Time) {
+	s.mu.Lock()
+	s.now = fn
+	s.mu.Unlock()
 }
 
 // NewTokenStore loads (or lazily creates) the token file.
@@ -125,12 +270,101 @@ func (s *TokenStore) CreateWithCapabilities(name string, capabilities []string) 
 	return s.Mint(name, capabilities, "")
 }
 
-// Mint is the one mint path: a token with an EXPLICIT capability set,
-// created by createdBy ("" when unknown; see Token.CreatedBy). An empty set
-// is rejected: it would round-trip through the omitted JSON field back to
-// the legacy full default — a silent widening. The plaintext is returned
-// here and only here; the store keeps its hash.
+// MintOptions configures optional expiry and server/app scope on a new token.
+// The zero value produces an unscoped token with no expiry.
+type MintOptions struct {
+	ExpiresAt *time.Time
+	Servers   []string
+	Apps      []string // each "server/app"
+}
+
+var scopeIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func validScopeIdentifier(v string) bool {
+	return v != "" && v != "." && v != ".." && !strings.HasPrefix(v, "-") && scopeIdentifierPattern.MatchString(v)
+}
+
+func normalizeServerScope(list []string) ([]string, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		name := strings.TrimSpace(raw)
+		if !validScopeIdentifier(name) {
+			return nil, fmt.Errorf("invalid server scope %q: must be a server name", raw)
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func normalizeAppScope(list []string) ([]string, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		pair := strings.TrimSpace(raw)
+		server, app, ok := strings.Cut(pair, "/")
+		if !ok || !validScopeIdentifier(server) || !validScopeIdentifier(app) {
+			return nil, fmt.Errorf("invalid app scope %q: must be server/app", raw)
+		}
+		canonical := server + "/" + app
+		if !seen[canonical] {
+			seen[canonical] = true
+			out = append(out, canonical)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// maxExpiryDays bounds day-suffix durations so int64 duration math cannot
+// overflow.
+const maxExpiryDays = 100 * 365
+const maxExpiryDuration = maxExpiryDays * 24 * time.Hour
+
+// ParseExpiryDuration parses a relative token lifetime such as "24h", "7d",
+// "30d", or any positive Go duration string up to 100 years.
+func ParseExpiryDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("expiry duration is empty")
+	}
+	if strings.HasSuffix(s, "d") {
+		num := strings.TrimSuffix(s, "d")
+		days, err := strconv.ParseInt(num, 10, 64)
+		if err != nil || days <= 0 || days > maxExpiryDays {
+			return 0, fmt.Errorf("invalid expires_in %q: use a positive duration such as 24h, 7d, or 30d", raw)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 || d > maxExpiryDuration {
+		return 0, fmt.Errorf("invalid expires_in %q: use a positive duration such as 24h, 7d, or 30d", raw)
+	}
+	return d, nil
+}
+
+// Mint is the unscoped, no-expiry mint path: a token with an EXPLICIT
+// capability set, created by createdBy ("" when unknown; see Token.CreatedBy).
 func (s *TokenStore) Mint(name string, capabilities []string, createdBy string) (string, Token, error) {
+	return s.MintWithOptions(name, capabilities, createdBy, MintOptions{})
+}
+
+// MintWithOptions is the one mint path: a token with an EXPLICIT capability
+// set, created by createdBy, with optional expiry and server/app scope. An
+// empty capability set is rejected: it would round-trip through the omitted
+// JSON field back to the legacy full default — a silent widening. The
+// plaintext is returned here and only here; the store keeps its hash.
+func (s *TokenStore) MintWithOptions(name string, capabilities []string, createdBy string, opts MintOptions) (string, Token, error) {
 	if name == "" {
 		return "", Token{}, fmt.Errorf("token name is required")
 	}
@@ -140,6 +374,28 @@ func (s *TokenStore) Mint(name string, capabilities []string, createdBy string) 
 	if err := caps.Validate(capabilities); err != nil {
 		return "", Token{}, err
 	}
+	servers, err := normalizeServerScope(opts.Servers)
+	if err != nil {
+		return "", Token{}, err
+	}
+	apps, err := normalizeAppScope(opts.Apps)
+	if err != nil {
+		return "", Token{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.clock()
+
+	var expiresAt *time.Time
+	if opts.ExpiresAt != nil {
+		exp := opts.ExpiresAt.UTC()
+		if exp.IsZero() || !exp.After(now) {
+			return "", Token{}, fmt.Errorf("expires_at must be in the future")
+		}
+		expiresAt = &exp
+	}
+
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", Token{}, err
@@ -158,17 +414,18 @@ func (s *TokenStore) Mint(name string, capabilities []string, createdBy string) 
 		ReadOnly:     !granted.Allow(caps.ExecuteDeploy) && !granted.Allow(caps.ExecuteMutate),
 		CreatedBy:    createdBy,
 		Capabilities: caps.Normalize(capabilities),
-		CreatedAt:    time.Now().UTC(),
+		Servers:      servers,
+		Apps:         apps,
+		CreatedAt:    now,
+		ExpiresAt:    expiresAt,
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	candidate := append(append([]Token(nil), s.tokens...), t)
 	if err := s.saveLocked(candidate); err != nil {
 		return "", Token{}, err
 	}
 	s.tokens = candidate
-	return plaintext, t, nil
+	return plaintext, cloneToken(t), nil
 }
 
 // List returns the token records (no secrets — only hashes, which are not
@@ -177,7 +434,9 @@ func (s *TokenStore) List() []Token {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Token, len(s.tokens))
-	copy(out, s.tokens)
+	for i, t := range s.tokens {
+		out[i] = cloneToken(t)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }
@@ -188,7 +447,7 @@ func (s *TokenStore) Lookup(id string) (Token, bool) {
 	defer s.mu.Unlock()
 	for _, t := range s.tokens {
 		if t.ID == id {
-			return t, true
+			return cloneToken(t), true
 		}
 	}
 	return Token{}, false
@@ -224,20 +483,24 @@ const lastUsedFlushInterval = time.Minute
 
 // Verify checks a presented plaintext token. Brute force is not a practical
 // concern (256-bit secrets, constant-time compare), so there is no lockout.
-// A hit updates LastUsed in memory and flushes it to disk at most once per
-// minute.
+// An expired token is rejected without updating LastUsed. A valid hit updates
+// LastUsed in memory and flushes it to disk at most once per minute.
 func (s *TokenStore) Verify(plaintext string) (Token, bool) {
 	h := hashToken(plaintext)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.clock()
 	for i := range s.tokens {
 		if subtle.ConstantTimeCompare([]byte(s.tokens[i].Hash), []byte(h)) == 1 {
-			s.tokens[i].LastUsed = time.Now().UTC()
-			if time.Since(s.lastUsedFlush) >= lastUsedFlushInterval {
-				s.lastUsedFlush = time.Now().UTC()
+			if s.tokens[i].Expired(now) {
+				return Token{}, false
+			}
+			s.tokens[i].LastUsed = now
+			if now.Sub(s.lastUsedFlush) >= lastUsedFlushInterval {
+				s.lastUsedFlush = now
 				_ = s.saveLocked(s.tokens)
 			}
-			return s.tokens[i], true
+			return cloneToken(s.tokens[i]), true
 		}
 	}
 	return Token{}, false

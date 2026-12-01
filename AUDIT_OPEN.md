@@ -10,6 +10,29 @@ Open items: 0 P2 improvements, deferred findings (design/architecture)
 listed per pass below, 2 upstream (teploy-cli) items (both already fixed and
 adopted), plus recorded residuals inside partially-fixed findings.
 
+## 2026-11-30 Release 2 / lane 2.2 — MCP token expiry, server/app scope, legacy `reveal.secrets` notice
+
+Branch `feat/token-expiry-scope` (plan `_internal/PRODUCT_API_MCP_PLAN.md`,
+Release 2 lane 2.2). Built:
+
+- Optional token expiry on `POST /api/mcp-tokens` (`expires_at` RFC3339 or
+  `expires_in`) and Settings → MCP; `TokenStore.Verify` rejects expired tokens
+  on every MCP request (401) without touching `LastUsed`. Existing tokens have
+  no expiry, keep working, and are labelled `no expiry` in the token list.
+- Optional server (`servers`) and app (`apps`, `server/app` pairs) scope on
+  MCP tokens. Unscoped tokens are unchanged. Scoped tokens filter
+  `teploy_list_apps`, `teploy_list_servers`, and `teploy_list_monitors`; every
+  target-taking tool enforces scope through `targetScopeError` /
+  `operationVisibleTo` and returns the same not-found error an unknown target
+  receives; idempotency replay cannot return an out-of-scope operation.
+- `mcp.token.create` audit entries now record expiry and target scope.
+- Settings shows admins a dismissible notice whenever a legacy-profile
+  non-admin account still holds `reveal.secrets`, linking to
+  `narrow-to-preset`; no automatic permission changes.
+
+Closes the Release 1.1 residual below ("MCP tokens still have no server or app
+scope and no expiry").
+
 ## 2026-11-30 Release 1.1 / lane 1.1 — MCP writes retry-safe, observable, audited
 
 Branch `feat/mcp-ops-audit` (plan `_internal/PRODUCT_API_MCP_PLAN.md`,
@@ -47,9 +70,10 @@ Open / recorded from this lane:
   env path calls the package-level delegate (`cli.EnvSet` / `EnvUnset`),
   not the injected runner, so the `CLIRunner` test seam does not cover it;
   its tests put a script on PATH instead.
-- **MCP tokens still have no server or app scope and no expiry** (Release
-  2). `operationVisibleTo` (internal/server/mcp.go) is the one predicate a
-  scope extends.
+- **MCP tokens still have no server or app scope and no expiry** — **Closed
+  in Release 2 / lane 2.2** (`feat/token-expiry-scope`): optional `expires_at` /
+  `expires_in`, `servers` and `apps` (`server/app`) scope enforced via
+  `targetScopeError` and `operationVisibleTo`.
 - **A refused token mint is not audited** (nothing changes when validation
   refuses a name or capability); every successful mint and every revoke
   outcome is.

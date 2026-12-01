@@ -3150,11 +3150,12 @@ document.addEventListener('alpine:init', () => {
     pw: { current: '', next: '', confirm: '', saving: false, error: '' },
     // MCP tokens
     mcpTokens: [],
-    newMcpToken: { name: '', readOnly: 'false' },
+    newMcpToken: { name: '', readOnly: 'false', expiresIn: '', servers: '', apps: '' },
     createdMcpToken: '',
     // Current user + team management
     me: { username: '', role: 'viewer' },
     users: [],
+    dismissedLegacySecrets: '',
     newUser: { username: '', password: '', role: 'editor' },
     capabilityEditor: null,
     capabilityTokens: ['view.metadata', 'view.logs', 'reveal.secrets', 'execute.deploy', 'execute.mutate', 'restore.data', 'administer.credentials', 'administer.users'],
@@ -3163,6 +3164,33 @@ document.addEventListener('alpine:init', () => {
     ssoPrincipals: [],
 
     isAdmin() { return (this.me && this.me.role) === 'admin'; },
+
+    // Legacy-profile accounts whose role preset does not include reveal.secrets
+    // (viewers and editors): narrowing them to preset removes env/KV value
+    // reads. Legacy admins are excluded because the admin preset grants
+    // reveal.secrets.
+    legacySecretsAccounts() {
+      if (!this.isAdmin()) return [];
+      return (this.users || []).filter(
+        u => u && u.capability_profile === 'legacy'
+          && u.role !== 'admin'
+          && Array.isArray(u.capabilities)
+          && u.capabilities.includes('reveal.secrets')
+      );
+    },
+    legacySecretsFingerprint() {
+      return this.legacySecretsAccounts().map(u => u.username).sort().join(',');
+    },
+    showLegacySecretsNotice() {
+      const accounts = this.legacySecretsAccounts();
+      if (accounts.length === 0) return false;
+      return this.dismissedLegacySecrets !== this.legacySecretsFingerprint();
+    },
+    dismissLegacySecretsNotice() {
+      const fp = this.legacySecretsFingerprint();
+      this.dismissedLegacySecrets = fp;
+      try { localStorage.setItem('teploy-dismiss-legacy-secrets', fp); } catch {}
+    },
 
     setTab(t) {
       this.tab = t;
@@ -3184,6 +3212,7 @@ document.addEventListener('alpine:init', () => {
     async loadAll() {
       this.loading = true;
       try {
+        try { this.dismissedLegacySecrets = localStorage.getItem('teploy-dismiss-legacy-secrets') || ''; } catch {}
         this.me = await api.get('/api/auth/me').catch(() => ({ username: '', role: 'viewer' }));
         this.me = { username: (this.me && this.me.user && this.me.user.username) || '', role: authRole(this.me) || 'viewer' };
         const admin = this.isAdmin();
@@ -3336,15 +3365,58 @@ document.addEventListener('alpine:init', () => {
       return relTime(d);
     },
 
+    parseScopeList(raw) {
+      return String(raw || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+    },
+
+    isMcpTokenExpired(t) {
+      if (!t) return false;
+      if (t.expired) return true;
+      if (!t.expires_at || String(t.expires_at).startsWith('0001')) return false;
+      const ts = Date.parse(t.expires_at);
+      return !isNaN(ts) && ts <= Date.now();
+    },
+
+    formatMcpExpiry(t) {
+      if (!t || !t.expires_at || String(t.expires_at).startsWith('0001')) return 'no expiry';
+      if (this.isMcpTokenExpired(t)) return 'expired';
+      const ts = Date.parse(t.expires_at);
+      if (isNaN(ts)) return String(t.expires_at);
+      const diffSec = Math.max(0, Math.round((ts - Date.now()) / 1000));
+      if (diffSec < 3600) return 'in <1h';
+      if (diffSec < 86400) return `in ${Math.ceil(diffSec / 3600)}h`;
+      const days = Math.ceil(diffSec / 86400);
+      if (days <= 90) return `in ${days}d`;
+      return new Date(ts).toLocaleDateString();
+    },
+
+    formatMcpScope(t) {
+      const servers = Array.isArray(t && t.servers) ? t.servers : [];
+      const apps = Array.isArray(t && t.apps) ? t.apps : [];
+      if (servers.length === 0 && apps.length === 0) return 'all servers';
+      const parts = [];
+      if (servers.length > 0) parts.push('servers: ' + servers.join(', '));
+      if (apps.length > 0) parts.push('apps: ' + apps.join(', '));
+      return parts.join('; ');
+    },
+
     async createMcpToken() {
       if (!this.newMcpToken.name) return;
       try {
-        const res = await api.post('/api/mcp-tokens', {
+        const payload = {
           name: this.newMcpToken.name,
           read_only: this.newMcpToken.readOnly === 'true',
-        });
+        };
+        if (this.newMcpToken.expiresIn) {
+          payload.expires_in = this.newMcpToken.expiresIn;
+        }
+        const servers = this.parseScopeList(this.newMcpToken.servers);
+        if (servers.length > 0) payload.servers = servers;
+        const apps = this.parseScopeList(this.newMcpToken.apps);
+        if (apps.length > 0) payload.apps = apps;
+        const res = await api.post('/api/mcp-tokens', payload);
         this.createdMcpToken = res.token;
-        this.newMcpToken = { name: '', readOnly: 'false' };
+        this.newMcpToken = { name: '', readOnly: 'false', expiresIn: '', servers: '', apps: '' };
         this.mcpTokens = await api.get('/api/mcp-tokens').catch(() => this.mcpTokens);
       } catch (e) {
         showToast(e.message, 'error');
