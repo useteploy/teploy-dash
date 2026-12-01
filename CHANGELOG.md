@@ -4,6 +4,8 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-11-30
+
 ### Added
 
 - **MCP: `teploy_get_operation`.** Reads one operation by id — status,
