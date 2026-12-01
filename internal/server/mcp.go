@@ -636,18 +636,34 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case "GET":
 		type tokenView struct {
-			ID           string    `json:"id"`
-			Name         string    `json:"name"`
-			ReadOnly     bool      `json:"read_only"`
-			Capabilities []string  `json:"capabilities"`
-			Created      time.Time `json:"created_at"`
-			LastUsed     time.Time `json:"last_used,omitempty"`
+			ID           string     `json:"id"`
+			Name         string     `json:"name"`
+			ReadOnly     bool       `json:"read_only"`
+			Capabilities []string   `json:"capabilities"`
+			Servers      []string   `json:"servers,omitempty"`
+			Apps         []string   `json:"apps,omitempty"`
+			Created      time.Time  `json:"created_at"`
+			LastUsed     time.Time  `json:"last_used,omitempty"`
+			ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+			Expired      bool       `json:"expired"`
 		}
+		now := s.mcpTokens.Now()
 		var out []tokenView
 		for _, t := range s.mcpTokens.List() {
 			// The EFFECTIVE set: legacy tokens (nil capabilities) show the
 			// read_only-derived set they actually enforce.
-			out = append(out, tokenView{ID: t.ID, Name: t.Name, ReadOnly: t.ReadOnly, Capabilities: t.CapabilitySet().Sorted(), Created: t.CreatedAt, LastUsed: t.LastUsed})
+			out = append(out, tokenView{
+				ID:           t.ID,
+				Name:         t.Name,
+				ReadOnly:     t.ReadOnly,
+				Capabilities: t.CapabilitySet().Sorted(),
+				Servers:      t.Servers,
+				Apps:         t.Apps,
+				Created:      t.CreatedAt,
+				LastUsed:     t.LastUsed,
+				ExpiresAt:    t.ExpiresAt,
+				Expired:      t.Expired(now),
+			})
 		}
 		if out == nil {
 			out = []tokenView{}
@@ -660,34 +676,91 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 			// Capabilities is present.
 			ReadOnly     bool     `json:"read_only"`
 			Capabilities []string `json:"capabilities"`
+			// Optional expiry: either an RFC3339 timestamp (expires_at) OR a
+			// relative lifetime such as "24h", "7d", "30d" (expires_in).
+			ExpiresAt string `json:"expires_at"`
+			ExpiresIn string `json:"expires_in"`
+			// Optional target scope: whole server names and/or "server/app" pairs.
+			Servers []string `json:"servers"`
+			Apps    []string `json:"apps"`
 		}
 		if err := strictDecode(r, &body); err != nil {
 			writeError(w, "invalid request body")
 			return
 		}
-		var plaintext string
-		var t mcp.Token
-		var err error
+		expiresAtRaw := strings.TrimSpace(body.ExpiresAt)
+		expiresInRaw := strings.TrimSpace(body.ExpiresIn)
+		if expiresAtRaw != "" && expiresInRaw != "" {
+			writeError(w, "specify either expires_at or expires_in, not both")
+			return
+		}
+		opts := mcp.MintOptions{
+			Servers: body.Servers,
+			Apps:    body.Apps,
+		}
+		if expiresAtRaw != "" {
+			parsed, err := time.Parse(time.RFC3339, expiresAtRaw)
+			if err != nil {
+				writeError(w, "invalid expires_at: must be an RFC3339 timestamp")
+				return
+			}
+			utc := parsed.UTC()
+			opts.ExpiresAt = &utc
+		} else if expiresInRaw != "" {
+			d, err := mcp.ParseExpiryDuration(expiresInRaw)
+			if err != nil {
+				writeError(w, err.Error())
+				return
+			}
+			exp := s.mcpTokens.Now().Add(d)
+			opts.ExpiresAt = &exp
+		}
 		capabilities := body.Capabilities
 		if len(capabilities) == 0 {
 			capabilities = mcp.DefaultCapabilities(body.ReadOnly)
 		}
 		// The account on the request is recorded on the token (attribution
 		// for its audit trail) and is the actor of the entry below.
-		plaintext, t, err = s.mcpTokens.Mint(strings.TrimSpace(body.Name), capabilities, requestActor(r))
+		plaintext, t, err := s.mcpTokens.MintWithOptions(strings.TrimSpace(body.Name), capabilities, requestActor(r), opts)
 		if err != nil {
 			writeError(w, err.Error())
 			return
 		}
 		// D: the mint is audited — who, which token (id and name), what it
-		// may do. The plaintext is in this response and nowhere else.
-		s.auditf(r, "mcp.token.create", "mcp-token/"+t.ID, "name=%q read_only=%v capabilities=%s",
-			t.Name, t.ReadOnly, strings.Join(t.CapabilitySet().Sorted(), " "))
+		// may do, its expiry and its target scope. The plaintext is in this
+		// response and nowhere else.
+		expiryDetail := "none"
+		if t.ExpiresAt != nil {
+			expiryDetail = t.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		scopeDetail := "all"
+		if t.IsScoped() {
+			var parts []string
+			if len(t.Servers) > 0 {
+				parts = append(parts, "servers="+strings.Join(t.Servers, ","))
+			}
+			if len(t.Apps) > 0 {
+				parts = append(parts, "apps="+strings.Join(t.Apps, ","))
+			}
+			scopeDetail = strings.Join(parts, " ")
+		}
+		s.auditf(r, "mcp.token.create", "mcp-token/"+t.ID, "name=%q read_only=%v capabilities=%s expires_at=%s scope=%s",
+			t.Name, t.ReadOnly, strings.Join(t.CapabilitySet().Sorted(), " "), expiryDetail, scopeDetail)
 		// The plaintext appears exactly once, in this response.
-		writeData(w, map[string]interface{}{
+		resp := map[string]interface{}{
 			"id": t.ID, "name": t.Name, "read_only": t.ReadOnly,
 			"capabilities": t.CapabilitySet().Sorted(), "token": plaintext,
-		})
+		}
+		if t.ExpiresAt != nil {
+			resp["expires_at"] = *t.ExpiresAt
+		}
+		if len(t.Servers) > 0 {
+			resp["servers"] = t.Servers
+		}
+		if len(t.Apps) > 0 {
+			resp["apps"] = t.Apps
+		}
+		writeData(w, resp)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
