@@ -41,13 +41,55 @@ func jsonText(v interface{}) (string, error) {
 	return string(out), nil
 }
 
-// resolveServer requires a REGISTERED server name and returns its connection
-// details. Passing an alias where the CLI expects a raw --host (or an unknown
-// name) produced wrong-target or confusing failures (A19).
-func (b mcpBackend) resolveServer(name string) (remote.ServerConn, error) {
-	srv, ok := b.s.lookupServer(name)
+// serverNotFoundPlain matches the operation resolver's unknown-server error
+// (resolveOperationServer), and serverNotFoundWithHint matches the direct-CLI
+// server lookup error.
+func serverNotFoundPlain(name string) error {
+	return fmt.Errorf("server not found: %s", name)
+}
+
+func serverNotFoundWithHint(name string) error {
+	return fmt.Errorf("server not found: %s (see teploy_list_servers)", name)
+}
+
+// targetScopeError is the single target-scope enforcement gate in the MCP
+// backend: every target-taking operation checks it before touching fleet
+// state, config authority, the CLI, or the operation/idempotency store.
+//
+// An unscoped token (or a call without a token on ctx) passes unconditionally.
+// A scoped token whose scope excludes (server, app) gets the same not-found
+// error an unknown target produces on this surface, never disclosing whether
+// the server or app exists:
+//   - server not visible to the token (neither in Servers nor hosting any
+//     in-scope App) -> serverNotFound(server), or app-not-found when nil;
+//   - server visible (hosts another in-scope App) but this app out of scope ->
+//     app "<app>" not found on server "<server>".
+func targetScopeError(ctx context.Context, server, app string, serverNotFound func(string) error) error {
+	tok, ok := mcp.TokenFromContext(ctx)
+	if !ok || tok.AllowsTarget(server, app) {
+		return nil
+	}
+	if serverNotFound != nil && !tok.CanSeeServer(server) {
+		return serverNotFound(server)
+	}
+	return fmt.Errorf("app %q not found on server %q", app, server)
+}
+
+// resolveTarget enforces the token's scope for (server, app), requires the
+// CLI to be installed, and resolves a REGISTERED server name to its
+// connection details. Passing an alias where the CLI expects a raw --host
+// (or an unknown/out-of-scope target) is refused before any CLI call (A19,
+// Release 2 lane 2.2).
+func (b mcpBackend) resolveTarget(ctx context.Context, server, app string) (remote.ServerConn, error) {
+	if err := targetScopeError(ctx, server, app, serverNotFoundWithHint); err != nil {
+		return remote.ServerConn{}, err
+	}
+	if !b.s.cliInstalled() {
+		return remote.ServerConn{}, cli.ErrNotInstalled
+	}
+	srv, ok := b.s.lookupServer(server)
 	if !ok {
-		return remote.ServerConn{}, fmt.Errorf("server not found: %s (see teploy_list_servers)", name)
+		return remote.ServerConn{}, serverNotFoundWithHint(server)
 	}
 	return srv, nil
 }
@@ -59,11 +101,23 @@ func (b mcpBackend) resolveServer(name string) (remote.ServerConn, error) {
 // idempotency namespace: keys resolve per token, exactly as the HTTP route's
 // Idempotency-Key resolves per signed-in user.
 //
+// Scope is checked BEFORE Enqueue (and re-checked on any idempotency replay)
+// so an out-of-scope target can neither admit work nor replay a previously
+// admitted out-of-scope operation.
+//
 // An idempotencyKey is honored only for a verified token. Without one there
 // is no namespace to honor it in (a nil actor is the shared no-auth
 // principal, whose keys belong to the local operator), so it is refused
 // rather than deduplicated against a stranger's key.
 func (b mcpBackend) enqueueMutation(ctx context.Context, req operation.Request, idempotencyKey string) (string, error) {
+	if err := targetScopeError(ctx, req.Server, req.App, serverNotFoundPlain); err != nil {
+		return "", err
+	}
+	// Maintenance refuses at once without a CLI, as the HTTP maintenance
+	// route does, instead of queueing an operation that can only fail.
+	if req.Kind == operation.KindMaintenance && !b.s.cliInstalled() {
+		return "", cli.ErrNotInstalled
+	}
 	if b.s.operations == nil {
 		return "", fmt.Errorf("operation service unavailable")
 	}
@@ -89,6 +143,11 @@ func (b mcpBackend) enqueueMutation(ctx context.Context, req operation.Request, 
 		}
 		return "", err
 	}
+	if replayed {
+		if err := targetScopeError(ctx, op.Request.Server, op.Request.App, serverNotFoundPlain); err != nil {
+			return "", err
+		}
+	}
 	return jsonText(acceptedOperation{Operation: op, IdempotencyReplayed: replayed})
 }
 
@@ -103,17 +162,19 @@ type acceptedOperation struct {
 	IdempotencyReplayed bool `json:"idempotency_replayed,omitempty"`
 }
 
-// operationVisibleTo reports whether the principal on ctx may read an
-// operation record over MCP: its token holds view.metadata, which is what
-// the HTTP read (GET /api/operations/{id}) requires of a session. The tool's
-// RequiredCap is that same capability, so through the handler the question
-// is answered before the backend runs; the backend asks it again so a caller
-// that ever reaches it another way is still held to it. MCP tokens carry no
-// server or app scope yet; when they do, this is the one predicate a scope
-// extends. No verified token on the context is never visible.
-func operationVisibleTo(ctx context.Context) bool {
+// operationVisibleTo reports whether the principal on ctx may read op over
+// MCP: its token holds view.metadata (what GET /api/operations/{id} requires
+// of a session) AND op's target (server, app) is within the token's server/app
+// scope. No verified token on the context is never visible.
+func operationVisibleTo(ctx context.Context, op *operation.Operation) bool {
 	tok, ok := mcp.TokenFromContext(ctx)
-	return ok && tok.CapabilitySet().Allow(caps.ViewMetadata)
+	if !ok || !tok.CapabilitySet().Allow(caps.ViewMetadata) {
+		return false
+	}
+	if op == nil {
+		return false
+	}
+	return tok.AllowsTarget(op.Request.Server, op.Request.App)
 }
 
 // GetOperation answers teploy_get_operation (A). An id that is unknown and
@@ -128,7 +189,7 @@ func (b mcpBackend) GetOperation(ctx context.Context, id string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if !operationVisibleTo(ctx) {
+	if !operationVisibleTo(ctx, op) {
 		return "", operation.ErrNotFound
 	}
 	return jsonText(operationView(op))
@@ -172,9 +233,23 @@ func operationView(op *operation.Operation) *operation.Operation {
 	return &view
 }
 
+func filterAppsForToken(ctx context.Context, apps []remote.AppState) []remote.AppState {
+	tok, ok := mcp.TokenFromContext(ctx)
+	if !ok || !tok.IsScoped() {
+		return apps
+	}
+	out := make([]remote.AppState, 0)
+	for _, a := range apps {
+		if tok.AllowsApp(a.Server, a.App) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func (b mcpBackend) ListApps(ctx context.Context) (string, error) {
 	if apps, ok := b.s.fleet.get(); ok {
-		return jsonText(apps)
+		return jsonText(filterAppsForToken(ctx, apps))
 	}
 	envelopes, err := b.s.collectFleetObservations(ctx, nil)
 	if err != nil {
@@ -185,10 +260,13 @@ func (b mcpBackend) ListApps(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return jsonText(apps)
+	return jsonText(filterAppsForToken(ctx, apps))
 }
 
 func (b mcpBackend) GetApp(ctx context.Context, server, app string) (string, error) {
+	if err := targetScopeError(ctx, server, app, nil); err != nil {
+		return "", err
+	}
 	apps, err := b.s.collectFleetApps(ctx)
 	if err != nil {
 		return "", err
@@ -202,10 +280,7 @@ func (b mcpBackend) GetApp(ctx context.Context, server, app string) (string, err
 }
 
 func (b mcpBackend) AppLogs(ctx context.Context, server, app string, lines int) (string, error) {
-	if !b.s.cliInstalled() {
-		return "", cli.ErrNotInstalled
-	}
-	srv, err := b.resolveServer(server)
+	srv, err := b.resolveTarget(ctx, server, app)
 	if err != nil {
 		return "", err
 	}
@@ -235,8 +310,16 @@ func (b mcpBackend) ListServers(ctx context.Context) (string, error) {
 		Name string `json:"name"`
 		Host string `json:"host"`
 	}
+	tok, hasTok := mcp.TokenFromContext(ctx)
+	scoped := hasTok && tok.IsScoped()
 	var out []serverInfo
+	if scoped {
+		out = []serverInfo{}
+	}
 	for _, srv := range b.s.serversBestEffort() {
+		if scoped && !tok.CanSeeServer(srv.Name) {
+			continue
+		}
 		out = append(out, serverInfo{Name: srv.Name, Host: srv.Host})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -258,9 +341,17 @@ func (b mcpBackend) ListMonitors(ctx context.Context) (string, error) {
 		Enabled   bool    `json:"enabled"`
 		Uptime24h float64 `json:"uptime_24h_percent"`
 	}
+	tok, hasTok := mcp.TokenFromContext(ctx)
+	scoped := hasTok && tok.IsScoped()
 	var out []monitorInfo
+	if scoped {
+		out = []monitorInfo{}
+	}
 	since := time.Now().Add(-24 * time.Hour)
 	for _, m := range monitors {
+		if scoped && !tok.AllowsTarget(m.Server, m.App) {
+			continue
+		}
 		mi := monitorInfo{ID: m.ID, Name: m.Name, Type: m.Type, Enabled: m.Enabled}
 		if stats, err := b.s.store.GetStats(m.ID, since); err == nil && stats != nil {
 			mi.Uptime24h = stats.UptimePercent
@@ -271,10 +362,7 @@ func (b mcpBackend) ListMonitors(ctx context.Context) (string, error) {
 }
 
 func (b mcpBackend) ListEnvKeys(ctx context.Context, server, app string) (string, error) {
-	if !b.s.cliInstalled() {
-		return "", cli.ErrNotInstalled
-	}
-	srv, err := b.resolveServer(server)
+	srv, err := b.resolveTarget(ctx, server, app)
 	if err != nil {
 		return "", err
 	}
@@ -353,11 +441,6 @@ func (b mcpBackend) AppAction(ctx context.Context, server, app, action, idempote
 			Kind: operation.KindAppLifecycle, Server: server, App: app, Action: action,
 		}, idempotencyKey)
 	case "maintenance on", "maintenance off":
-		// Refuse at once without a CLI, as the HTTP maintenance route does,
-		// instead of queueing an operation that can only fail.
-		if !b.s.cliInstalled() {
-			return "", cli.ErrNotInstalled
-		}
 		// Maintenance changes what an app serves, so it rides the operation
 		// service like the dashboard's maintenance buttons do (A19
 		// remainder): the same journaled, queued, cancelable path,
@@ -380,10 +463,7 @@ func (b mcpBackend) AppAction(ctx context.Context, server, app, action, idempote
 }
 
 func (b mcpBackend) lockUnlock(ctx context.Context, server, app, action string) (string, error) {
-	if !b.s.cliInstalled() {
-		return "", cli.ErrNotInstalled
-	}
-	if _, err := b.resolveServer(server); err != nil {
+	if _, err := b.resolveTarget(ctx, server, app); err != nil {
 		return "", err
 	}
 	result, err := b.s.cliAppRun(ctx, server, app, action)
@@ -408,17 +488,14 @@ func (b mcpBackend) SetEnv(ctx context.Context, server, app, key, value string) 
 }
 
 func (b mcpBackend) setEnv(ctx context.Context, server, app, key, value string) (string, error) {
-	if !b.s.cliInstalled() {
-		return "", cli.ErrNotInstalled
+	srv, err := b.resolveTarget(ctx, server, app)
+	if err != nil {
+		return "", err
 	}
 	if !validEnvKey(key) {
 		return "", fmt.Errorf("invalid env var name")
 	}
 	if err := b.s.configOwnedEnvKeyError(ctx, server, app, key); err != nil {
-		return "", err
-	}
-	srv, err := b.resolveServer(server)
-	if err != nil {
 		return "", err
 	}
 	if _, err := cli.EnvSet(ctx, srv.Host, srv.User, app, key, value); err != nil {
@@ -435,17 +512,14 @@ func (b mcpBackend) UnsetEnv(ctx context.Context, server, app, key string) (stri
 }
 
 func (b mcpBackend) unsetEnv(ctx context.Context, server, app, key string) (string, error) {
-	if !b.s.cliInstalled() {
-		return "", cli.ErrNotInstalled
+	srv, err := b.resolveTarget(ctx, server, app)
+	if err != nil {
+		return "", err
 	}
 	if !validEnvKey(key) {
 		return "", fmt.Errorf("invalid env var name")
 	}
 	if err := b.s.configOwnedEnvKeyError(ctx, server, app, key); err != nil {
-		return "", err
-	}
-	srv, err := b.resolveServer(server)
-	if err != nil {
 		return "", err
 	}
 	if _, err := cli.EnvUnset(srv.Host, srv.User, app, key); err != nil {
