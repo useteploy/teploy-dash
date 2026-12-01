@@ -4111,6 +4111,26 @@
         <button class="tab" :class="{ active: tab === 'account' }" @click="setTab('account')">Account</button>
       </div>
 
+      <template x-if="!loading && showLegacySecretsNotice()">
+        <div class="info-banner" role="status" data-testid="legacy-secrets-notice">
+          <div style="flex: 1;">
+            <span>
+              Legacy-profile account<span x-show="legacySecretsAccounts().length > 1">s</span> still hold<span x-show="legacySecretsAccounts().length === 1">s</span>
+              <code style="font-family: var(--mono);">reveal.secrets</code>:
+              <strong x-text="legacySecretsAccounts().map(u => u.username + ' (' + u.role + ')').join(', ')"></strong>.
+              Narrowing moves an account onto its role's preset (removing env and KV value reads); no permissions change automatically.
+            </span>
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+            <template x-for="u in legacySecretsAccounts().slice(0, 3)" :key="u.username">
+              <button type="button" class="btn btn-sm" @click="narrowToPreset(u.username)" x-text="'Narrow ' + u.username + ' to preset'"></button>
+            </template>
+            <a x-show="tab !== 'users' || legacySecretsAccounts().length > 3" href="/settings?tab=users" class="btn btn-sm" @click.prevent="setTab('users')">Open Users</a>
+            <button type="button" class="btn btn-sm" @click="dismissLegacySecretsNotice()">Dismiss</button>
+          </div>
+        </div>
+      </template>
+
       <!-- Integrations Tab (was the Siblings page; /siblings opens it):
            Teploy products found on your servers, and the Observe connect flow. -->
       <template x-if="tab === 'integrations'">
@@ -4934,7 +4954,7 @@
       <!-- Account Tab -->
       <!-- MCP Tab -->
       <template x-if="!loading && tab === 'mcp'">
-        <div style="max-width: 640px;">
+        <div style="max-width: 820px;">
           <div class="card" style="padding: 24px; margin-bottom: 16px;">
             <h3 style="font-size: 15px; font-weight: 600; margin-bottom: 4px;">MCP access tokens</h3>
             <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px;">
@@ -4943,7 +4963,7 @@
               path as the buttons here — so there is no second source of truth. Endpoint:
               <code style="font-family: var(--mono);">POST /api/mcp</code> with the token as a Bearer header.
             </p>
-            <div class="form-row" style="margin-bottom: 16px; align-items: flex-end;">
+            <div class="form-row" style="margin-bottom: 12px; align-items: flex-end;">
               <div class="form-group">
                 <label class="form-label" for="mcp-token-name">Token name</label>
                 <input class="form-input" id="mcp-token-name" x-model="newMcpToken.name" placeholder="claude-code">
@@ -4955,8 +4975,32 @@
                   <option value="true">Read-only</option>
                 </select>
               </div>
+              <div class="form-group">
+                <label class="form-label" for="mcp-token-expiry">Expiry</label>
+                <select class="form-input" id="mcp-token-expiry" x-model="newMcpToken.expiresIn">
+                  <option value="">No expiry</option>
+                  <option value="24h">24 hours</option>
+                  <option value="7d">7 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="90d">90 days</option>
+                  <option value="365d">1 year</option>
+                </select>
+              </div>
               <button class="btn btn-primary" @click="createMcpToken()">Create</button>
             </div>
+            <div class="form-row" style="margin-bottom: 6px; align-items: flex-end;">
+              <div class="form-group">
+                <label class="form-label" for="mcp-token-servers">Servers (optional)</label>
+                <input class="form-input" id="mcp-token-servers" x-model="newMcpToken.servers" placeholder="all servers — e.g. prod, staging">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="mcp-token-apps">Apps (optional, server/app)</label>
+                <input class="form-input" id="mcp-token-apps" x-model="newMcpToken.apps" placeholder="all apps — e.g. prod/web, staging/api">
+              </div>
+            </div>
+            <p class="card-meta" style="margin: 0 0 16px;">
+              Leave both scope fields blank for full fleet access. Servers grant every app on those servers; Apps grant specific <code style="font-family: var(--mono);">server/app</code> pairs.
+            </p>
 
             <template x-if="createdMcpToken">
               <div class="card" style="padding: 14px 16px; margin-bottom: 16px; border: 1px solid var(--green); ">
@@ -4969,13 +5013,18 @@
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>Name</th><th>Access</th><th>Created</th><th>Last used</th><th style="width: 80px;"></th></tr>
+                    <tr><th>Name</th><th>Access</th><th>Scope</th><th>Expires</th><th>Created</th><th>Last used</th><th style="width: 80px;"></th></tr>
                   </thead>
                   <tbody>
                     <template x-for="t in mcpTokens" :key="t.id">
                       <tr>
                         <td x-text="t.name"></td>
                         <td x-text="t.read_only ? 'Read-only' : 'Read + actions'"></td>
+                        <td style="font-size: 12px; font-family: var(--mono);" x-text="formatMcpScope(t)"></td>
+                        <td style="font-size: 12px;"
+                            :style="isMcpTokenExpired(t) ? 'color: var(--red);' : ''"
+                            x-text="formatMcpExpiry(t)"
+                            :title="t.expires_at && !String(t.expires_at).startsWith('0001') ? formatObservedAt(t.expires_at) : null"></td>
                         <td style="font-size: 12px;" x-time="t.created_at"></td>
                         <td style="font-size: 12px;" x-text="t.last_used && !t.last_used.startsWith('0001') ? relTime(t.last_used) : 'never'" :title="t.last_used && !t.last_used.startsWith('0001') ? formatObservedAt(t.last_used) : null"></td>
                         <td style="text-align: right;">
