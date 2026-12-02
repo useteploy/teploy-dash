@@ -50,13 +50,34 @@ func TestMCPIdempotencySameKeySameArgumentsReplay(t *testing.T) {
 	s := newMCPServer(t, nil)
 	plain := mintMCPToken(t, s, "ci", caps.ExecuteDeploy)
 
-	first := queuedID(t, s, plain, "teploy_deploy", deployArgs("web", "example/web:1", "release-7"))
-	isErr, text := mcpCall(t, s, plain, "teploy_deploy", deployArgs("web", "example/web:1", "release-7"))
-	if second := callJSON(t, isErr, text, "replayed deploy")["id"]; second != first {
-		t.Fatalf("replay queued a second deploy: %s then %s", first, second)
+	args := deployArgs("web", "example/web:1", "release-7")
+	isErr, text := mcpCall(t, s, plain, "teploy_deploy", args)
+	fresh := callJSON(t, isErr, text, "fresh deploy")
+	first := fresh["id"].(string)
+	assertAbsent(t, fresh, "idempotency_replayed", "fresh deploy")
+
+	isErr, text = mcpCall(t, s, plain, "teploy_deploy", args)
+	replay := callJSON(t, isErr, text, "replayed deploy")
+	if replay["id"] != first || replay["idempotency_replayed"] != true {
+		t.Fatalf("replay must return operation %s and set the replay flag: %s", first, text)
 	}
-	if !strings.Contains(text, `"idempotency_replayed": true`) {
-		t.Fatalf("replay does not say it replayed: %s", text)
+	for _, response := range []struct {
+		name string
+		body map[string]interface{}
+	}{{"fresh deploy", fresh}, {"replayed deploy", replay}} {
+		for _, field := range []string{"admitted_server", "admission_seq", "idempotency_principal"} {
+			assertAbsent(t, response.body, field, response.name)
+		}
+		actor := response.body["actor"].(map[string]interface{})
+		if actor["kind"] != "mcp" || actor["subject"] != "mcp-token/"+tokenRecord(t, s, "ci").ID || actor["label"] != "ci" {
+			t.Fatalf("%s lost its token attribution: %v", response.name, actor)
+		}
+		for _, field := range []string{"capabilities", "role", "cap_basis"} {
+			assertAbsent(t, actor, field, response.name+" actor")
+		}
+		if response.body["idempotency_key"] != "release-7" || response.body["status"] == nil || response.body["target"] != "server:prod/app:web" {
+			t.Fatalf("%s lost operation metadata: %v", response.name, response.body)
+		}
 	}
 	if n := journalCount(s, operation.KindDeploy); n != 1 {
 		t.Fatalf("journal holds %d deploys, want 1", n)
@@ -145,8 +166,7 @@ func TestMCPIdempotencyKeysAreScopedPerToken(t *testing.T) {
 	}
 }
 
-// B: no key — today's behaviour, byte for byte: every call queues new work
-// and the answer is the bare record.
+// B: without a key every call queues new work and omits the idempotency fields.
 func TestMCPIdempotencyNoKeyIsUnchanged(t *testing.T) {
 	s := newMCPServer(t, nil)
 	plain := mintMCPToken(t, s, "ci", caps.ExecuteDeploy)

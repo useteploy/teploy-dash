@@ -148,15 +148,12 @@ func (b mcpBackend) enqueueMutation(ctx context.Context, req operation.Request, 
 			return "", err
 		}
 	}
-	return jsonText(acceptedOperation{Operation: op, IdempotencyReplayed: replayed})
+	return jsonText(acceptedOperation{Operation: operationView(op), IdempotencyReplayed: replayed})
 }
 
-// acceptedOperation is the operation record as the queuing tools have always
-// answered, plus idempotency_replayed: true when an idempotency key
-// replayed an already-admitted operation instead of queueing new work — the
-// MCP counterpart of the HTTP route's Idempotency-Replayed header. The
-// embedded record's fields stay at the top level, and with the flag false
-// the field is omitted, so a call without a key answers exactly the record.
+// acceptedOperation embeds the operation view at the top level and includes
+// idempotency_replayed only when an idempotency key returns an existing
+// operation. The flag corresponds to the HTTP Idempotency-Replayed header.
 type acceptedOperation struct {
 	*operation.Operation
 	IdempotencyReplayed bool `json:"idempotency_replayed,omitempty"`
@@ -195,9 +192,8 @@ func (b mcpBackend) GetOperation(ctx context.Context, id string) (string, error)
 	return jsonText(operationView(op))
 }
 
-// operationView is the record teploy_get_operation returns: the operation
-// record the HTTP read serves, minus what a status read does not need and a
-// view.metadata principal was not given by any other MCP read:
+// operationView projects the stored record for MCP status reads and queued
+// write responses. It omits internal metadata:
 //
 //   - admitted_server — the SSH host and user the operation was admitted
 //     against (teploy_list_servers gives a metadata token name and host;
