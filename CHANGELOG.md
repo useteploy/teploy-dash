@@ -4,6 +4,8 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-01
+
 ### Added
 
 - **MCP: optional token expiry.** `POST /api/mcp-tokens` and Settings → MCP
