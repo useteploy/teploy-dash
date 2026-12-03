@@ -4,6 +4,8 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-02
+
 ### Fixed
 
 - **MCP queued write responses use the operation status view.** Fresh
