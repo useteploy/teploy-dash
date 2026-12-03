@@ -125,21 +125,35 @@ func TestGrantedAtSnapshot_SSOPrincipalRecordsClaimRole(t *testing.T) {
 // An MCP token: a token with no recorded capabilities snapshots the set its
 // read_only flag derives (the operator preset for a full token, view.metadata
 // for a read-only one); an explicit list is the custom grant. Both snapshot
-// onto the actor.
+// onto the stored actor even though the MCP wire response omits the capability
+// snapshot.
 func TestGrantedAtSnapshot_MCPToken(t *testing.T) {
 	s := newCapsServer(t, t.TempDir())
 
 	backend := mcpBackend{s: s}
+	loadStored := func(out string) *operation.Operation {
+		t.Helper()
+		var wire operation.Operation
+		if err := json.Unmarshal([]byte(out), &wire); err != nil {
+			t.Fatal(err)
+		}
+		if wire.Actor != nil && (wire.Actor.CapBasis != "" || len(wire.Actor.Capabilities) != 0 || wire.Actor.Role != "") {
+			t.Fatalf("MCP wire response exposed actor snapshot: %+v", wire.Actor)
+		}
+		stored, err := s.operations.Get(wire.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+
 	// Full token with no recorded capabilities (-> operator preset).
 	ctx := mcp.WithToken(context.Background(), mcp.Token{ID: "tok-default", Name: "ci"})
 	out, err := backend.enqueueMutation(ctx, operation.Request{Kind: operation.KindDeploy, Server: "prod", App: "web", Image: "example/web:1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var defOp operation.Operation
-	if err := json.Unmarshal([]byte(out), &defOp); err != nil {
-		t.Fatal(err)
-	}
+	defOp := loadStored(out)
 	if defOp.Actor.CapBasis != "preset" {
 		t.Fatalf("default token basis = %q, want preset", defOp.Actor.CapBasis)
 	}
@@ -154,10 +168,7 @@ func TestGrantedAtSnapshot_MCPToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var scopedOp operation.Operation
-	if err := json.Unmarshal([]byte(out2), &scopedOp); err != nil {
-		t.Fatal(err)
-	}
+	scopedOp := loadStored(out2)
 	if scopedOp.Actor.CapBasis != "custom" || strings.Join(scopedOp.Actor.Capabilities, ",") != caps.ViewMetadata {
 		t.Fatalf("scoped token granted-at = %v (%s), want [view.metadata] (custom)", scopedOp.Actor.Capabilities, scopedOp.Actor.CapBasis)
 	}
@@ -172,10 +183,7 @@ func TestGrantedAtSnapshot_MCPToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var legacyOp operation.Operation
-	if err := json.Unmarshal([]byte(out3), &legacyOp); err != nil {
-		t.Fatal(err)
-	}
+	legacyOp := loadStored(out3)
 	if legacyOp.Actor.CapBasis != "preset" || strings.Join(legacyOp.Actor.Capabilities, ",") != caps.ViewMetadata {
 		t.Fatalf("legacy read-only granted-at = %v (%s), want exactly [view.metadata] (preset)", legacyOp.Actor.Capabilities, legacyOp.Actor.CapBasis)
 	}

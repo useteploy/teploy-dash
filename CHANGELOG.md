@@ -4,6 +4,13 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP queued write responses use the operation status view.** Fresh
+  operations and idempotent replays omit the admitted SSH connection,
+  queue sequence, internal idempotency namespace, and actor permission
+  snapshot. Responses still include operation metadata and token attribution.
+
 ## [0.1.30] - 2026-12-01
 
 ### Added

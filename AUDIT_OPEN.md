@@ -60,11 +60,11 @@ Release 1.1 lane 1.1 and Release 0.3 item 0.3). Built:
 
 Open / recorded from this lane:
 
-- **The queued MCP write tools return the full operation record**, as they
-  always have: `admitted_server` (SSH host and user) and the actor's
-  granted-at capability snapshot included — more than `teploy_get_operation`
-  gives a `view.metadata` reader. Left unchanged here (documented shape of
-  existing callers); narrowing it is a small additive change if wanted.
+- **Queued MCP write response metadata — fixed 2026-12-02.** Fresh
+  admissions and idempotent replays both use the `teploy_get_operation`
+  view. Responses omit the admitted SSH connection, admission sequence,
+  idempotency principal, and actor capability snapshot while retaining
+  operation metadata, token attribution, and the replay flag on replays.
 - **MCP lock/unlock and env writes are still direct CLI calls**, as the
   dashboard's own are (the A15 residual stands). They are audited now. The
   env path calls the package-level delegate (`cli.EnvSet` / `EnvUnset`),
