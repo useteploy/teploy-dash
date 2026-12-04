@@ -44,6 +44,38 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
+      - name: Read SSH trust CLI pins
+        id: cli_pin
+        run: |
+          strict_cli_rev="$(awk -F= '/^strict_cli_rev=/{print $2}' ci/strict-cli.pin)"
+          legacy_cli_version="$(awk -F= '/^legacy_cli_version=/{print $2}' ci/strict-cli.pin)"
+          legacy_cli_sha256="$(awk -F= '/^legacy_cli_sha256_linux_amd64=/{print $2}' ci/strict-cli.pin)"
+          printf '%s\n' "$strict_cli_rev" | grep -Eq '^[0-9a-f]{40}$'
+          printf '%s\n' "$legacy_cli_version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          printf '%s\n' "$legacy_cli_sha256" | grep -Eq '^[0-9a-f]{64}$'
+          echo "strict_cli_rev=$strict_cli_rev" >> "$GITHUB_OUTPUT"
+          echo "legacy_cli_version=$legacy_cli_version" >> "$GITHUB_OUTPUT"
+          echo "legacy_cli_sha256=$legacy_cli_sha256" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned strict-capable teploy-cli
+        uses: actions/checkout@v4
+        with:
+          repository: useteploy/teploy-cli
+          ref: ${{ steps.cli_pin.outputs.strict_cli_rev }}
+          path: _ci_teploy_cli
+      - name: Provision strict and legacy CLI test fixtures
+        env:
+          LEGACY_CLI_VERSION: ${{ steps.cli_pin.outputs.legacy_cli_version }}
+          LEGACY_CLI_SHA256: ${{ steps.cli_pin.outputs.legacy_cli_sha256 }}
+        run: |
+          set -euo pipefail
+          mv _ci_teploy_cli "$RUNNER_TEMP/teploy-cli"
+          mkdir -p "$RUNNER_TEMP/legacy-cli"
+          archive="$RUNNER_TEMP/teploy_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/useteploy/teploy-cli/releases/download/${LEGACY_CLI_VERSION}/teploy_linux_amd64.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$LEGACY_CLI_SHA256" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/legacy-cli" teploy
+          chmod +x "$RUNNER_TEMP/legacy-cli/teploy"
+          rm -f "$archive"
       - name: Build
         run: go build ./...
       - name: Vet
@@ -52,8 +84,14 @@ jobs:
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
       - name: Test
         run: go test ./...
+        env:
+          TEPLOY_TEST_CLI_SOURCE: ${{ runner.temp }}/teploy-cli
+          TEPLOY_TEST_LEGACY_CLI: ${{ runner.temp }}/legacy-cli/teploy
       - name: Race tests
         run: go test -race -count=1 ./...
+        env:
+          TEPLOY_TEST_CLI_SOURCE: ${{ runner.temp }}/teploy-cli
+          TEPLOY_TEST_LEGACY_CLI: ${{ runner.temp }}/legacy-cli/teploy
       - name: Module consistency
         run: |
           go mod tidy

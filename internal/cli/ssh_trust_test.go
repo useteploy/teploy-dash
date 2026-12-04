@@ -116,6 +116,9 @@ func TestDelegationRequiresEnrolledTrust(t *testing.T) {
 	if source == "" {
 		source = filepath.Join("..", "..", "..", "teploy-cli")
 		if _, err := os.Stat(filepath.Join(source, "go.mod")); os.IsNotExist(err) {
+			if os.Getenv("CI") != "" {
+				t.Fatal("CI must set TEPLOY_TEST_CLI_SOURCE to a pinned strict-capable teploy-cli checkout")
+			}
 			t.Skip("set TEPLOY_TEST_CLI_SOURCE to a strict-capable teploy-cli checkout")
 		}
 	}
@@ -188,6 +191,9 @@ func TestDelegationRequiresEnrolledTrust(t *testing.T) {
 func TestDelegationRejectsLegacyCLI(t *testing.T) {
 	legacy := os.Getenv("TEPLOY_TEST_LEGACY_CLI")
 	if legacy == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI must set TEPLOY_TEST_LEGACY_CLI to the pinned legacy teploy CLI binary")
+		}
 		t.Skip("set TEPLOY_TEST_LEGACY_CLI to a compiled legacy teploy CLI")
 	}
 	bin := t.TempDir()
