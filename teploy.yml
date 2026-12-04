@@ -22,6 +22,7 @@ app: dash
 server: infra-home
 ingress: host
 
+bind: 127.0.0.1 # Use the management-interface IP for direct fleet access.
 port: 3456
 platform: linux/amd64
 
@@ -38,7 +39,7 @@ health:
 env:
   TEPLOY_DASH_PASSWORD: "${TEPLOY_DASH_PASSWORD}"
   # Enroll trusted keys in the ssh-key volume known_hosts before connecting.
-  # Changed keys are refused; insecure mode requires an explicit operator override.
+  # Unknown and changed keys require manual administrator verification.
   # SSH key path inside the container. Place the key in the ssh-key volume.
   TEPLOY_SSH_KEY: "/root/.ssh/id_ed25519"
 
@@ -47,6 +48,6 @@ volumes:
   dash-state: /var/teploy-dash
   # SSH private key for fleet SSH connections.
   # Place key at /deployments/dash/volumes/ssh-key/id_ed25519 (mode 600).
-  ssh-key: /root/.ssh
+  ssh-key: /root/.ssh:ro
   # Teploy CLI config — place servers.yml here for fleet view.
   teploy-config: /root/.teploy

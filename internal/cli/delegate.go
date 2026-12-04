@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	dashssh "github.com/useteploy/teploy-dash/internal/ssh"
 )
 
 // cliTimeout is a generous ceiling on any delegated CLI command so a hung
@@ -129,6 +131,27 @@ func (w *lineWriter) Flush() error {
 	return nil
 }
 
+func localCLICommand(args []string) bool {
+	return (len(args) == 1 && args[0] == "version") ||
+		(len(args) >= 2 && args[0] == "registry" && (args[1] == "list" || args[1] == "login"))
+}
+
+func strictCommand(ctx context.Context, args []string) (*exec.Cmd, error) {
+	for _, arg := range args {
+		if arg == "--accept-new" || strings.HasPrefix(arg, "--accept-new=") {
+			return nil, errors.New("Dash requires administrator-enrolled SSH host keys")
+		}
+	}
+	cmd := exec.CommandContext(ctx, "teploy", args...)
+	if cmd.Err == nil && !localCLICommand(args) {
+		if err := dashssh.CheckDelegateTrust(); err != nil {
+			return nil, err
+		}
+	}
+	cmd.Env = append(os.Environ(), "TEPLOY_SSH_STRICT=1")
+	return cmd, nil
+}
+
 // RunStream executes an allowlisted teploy argument vector and emits stdout and
 // stderr as they arrive. Cancellation terminates the subprocess process group,
 // including SSH or shell descendants spawned by the CLI. stdin (when non-empty)
@@ -144,7 +167,10 @@ func RunStreamStdin(ctx context.Context, stdin string, args []string, timeout ti
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "teploy", args...)
+	cmd, err := strictCommand(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	configureProcessGroup(cmd)
 	cmd.Cancel = func() error { return terminateProcessGroup(cmd) }
 	cmd.WaitDelay = 3 * time.Second
@@ -287,7 +313,10 @@ func runBounded(ctx context.Context, stdin string, args ...string) (*Result, err
 	ctx, cancel := context.WithTimeout(ctx, cliTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "teploy", args...)
+	cmd, err := strictCommand(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	configureProcessGroup(cmd)
 	cmd.Cancel = func() error { return terminateProcessGroup(cmd) }
 	cmd.WaitDelay = 3 * time.Second
@@ -298,7 +327,7 @@ func runBounded(ctx context.Context, stdin string, args ...string) (*Result, err
 	stderr := &limitedCapture{limit: maxStderrCapture, stop: cancel}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 	result := &Result{Stdout: stdout.String(), Stderr: stderr.String()}
 	if notInstalled(err) {
 		return result, ErrNotInstalled

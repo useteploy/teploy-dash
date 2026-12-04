@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -162,12 +160,8 @@ func Connect(ctx context.Context, host, user, keyPath string) (*Client, error) {
 		return nil, err
 	}
 	cfg := &ssh.ClientConfig{
-		User: user,
-		Auth: auth,
-		// Verify host keys (trust-on-first-use against a fresh file) by
-		// default so a changed key on an untrusted network is detected,
-		// instead of the old accept-anything. Set TEPLOY_DASH_SSH_INSECURE=1
-		// to fall back to accept-all (logged).
+		User:            user,
+		Auth:            auth,
 		HostKeyCallback: callback,
 	}
 
@@ -233,42 +227,29 @@ func closeOnCancel(ctx context.Context, c io.Closer) func() {
 	return func() { once.Do(func() { close(done) }) }
 }
 
-// hostKeyCallback returns a known_hosts-verifying callback (trust-on-first-use
-// against a fresh file), or accept-all when TEPLOY_DASH_SSH_INSECURE=1 is set.
-// Mirrors the CLI's behaviour so the two products are consistent.
-//
-// Fail-closed policy (A17): an existing trust store that cannot be read or
-// parsed is an ERROR, never permission to trust new keys — the previous
-// version fell back to accept-new whenever knownhosts.New failed (malformed
-// file) or Stat failed for any reason, removing server authentication
-// exactly when the trust store was broken.
+// CheckDelegateTrust ensures the pinned legacy CLI reads the same enrolled
+// trust store as Dash. The deployment mounts this directory read-only.
+func CheckDelegateTrust() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(home, ".ssh", "known_hosts")
+	if configured := os.Getenv("TEPLOY_SSH_KNOWN_HOSTS"); configured != "" && configured != path {
+		return fmt.Errorf("delegated Teploy requires TEPLOY_SSH_KNOWN_HOSTS=%s", path)
+	}
+	_, err = hostKeyCallback()
+	return err
+}
+
 func hostKeyCallback() (ssh.HostKeyCallback, error) {
 	path := os.Getenv("TEPLOY_SSH_KNOWN_HOSTS")
 	if path == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			path = filepath.Join(home, ".ssh", "known_hosts")
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
 		}
-	}
-	if os.Getenv("TEPLOY_DASH_SSH_INSECURE") == "1" {
-		log.Printf("[ssh] WARNING: host-key verification disabled (TEPLOY_DASH_SSH_INSECURE=1); observed keys will NOT be enrolled into %s", path)
-		log.Printf("[ssh] WARNING: delegate CLI actions against NEW hosts will fail strict known_hosts verification until the operator enrolls their real keys (e.g. ssh-keyscan)")
-		// R53: insecure mode accepts every key for THIS session only. The
-		// previous behavior also APPENDED each unverified key to the same
-		// known_hosts the strict mode and the CLI check — turning a
-		// temporary opt-out into permanent silent trust of whatever key
-		// happened to be observed (including an attacker-in-the-middle's).
-		return ssh.InsecureIgnoreHostKey(), nil
-	}
-	if path == "" {
-		// Can't resolve home: no durable trust store. Fail closed rather
-		// than accept keys with nowhere to persist them.
-		return nil, fmt.Errorf("no usable known_hosts path (HOME unset and TEPLOY_SSH_KNOWN_HOSTS not set)")
-	}
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return acceptNewHostKeyCallback(path), nil // genuinely fresh: TOFU
-		}
-		return nil, fmt.Errorf("checking SSH trust store %s: %w", path, err)
+		path = filepath.Join(home, ".ssh", "known_hosts")
 	}
 	cb, err := knownhosts.New(path)
 	if err != nil {
@@ -276,65 +257,6 @@ func hostKeyCallback() (ssh.HostKeyCallback, error) {
 	}
 	return cb, nil
 }
-
-// acceptNewHostKeyCallback records an unknown host key on first connect and
-// errors on a genuine mismatch (same key type, different key = possible MITM).
-// An unknown key is only accepted when its trust record DURABLY persists —
-// a failed append is a connection error, not silent acceptance (A17).
-//
-// A30: the whole verify-or-enroll decision runs under a process-wide
-// enrollment mutex, and the trust file is RE-READ inside it. The old
-// callback was built when the file was absent and could run after the file
-// changed; its verify path also skipped straight to appending whenever the
-// file couldn't be parsed, and accepted a differing key for any host that
-// merely lacked a key of the same algorithm. Now: every parse/verify error
-// is fatal (fail closed), an unknown host (knownhosts.KeyError with an
-// EMPTY want list) is the only enrollment case, and append+sync+close
-// errors are joined.
-func acceptNewHostKeyCallback(knownHostsPath string) ssh.HostKeyCallback {
-	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		enrollMu.Lock()
-		defer enrollMu.Unlock()
-		if existing, err := knownhosts.New(knownHostsPath); err == nil {
-			verifyErr := existing(hostname, remote, key)
-			if verifyErr == nil {
-				return nil
-			}
-			var keyErr *knownhosts.KeyError
-			if !errors.As(verifyErr, &keyErr) || len(keyErr.Want) != 0 {
-				// A known host with a different key (any algorithm) is a
-				// mismatch, not an enrollment.
-				return verifyErr
-			}
-			// Want is empty: the host is genuinely unknown — enroll below.
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("load SSH trust store %s: %w", knownHostsPath, err)
-		}
-		line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
-		if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0700); err != nil {
-			return fmt.Errorf("recording new host key (mkdir): %w", err)
-		}
-		f, err := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
-		if err != nil {
-			return fmt.Errorf("recording new host key for %s: %w", hostname, err)
-		}
-		_, writeErr := fmt.Fprintln(f, line)
-		syncErr := f.Sync()
-		closeErr := f.Close()
-		return errors.Join(writeErr, syncErr, closeErr)
-	}
-}
-
-// enrollMu serializes trust-store enrollment within this process (A30):
-// without it, two concurrent first connections presenting DIFFERENT keys
-// could both pass the "unknown" check and both be enrolled.
-var enrollMu sync.Mutex
-
-// insecureRecordingCallback was the R53 defect: under
-// TEPLOY_DASH_SSH_INSECURE=1 it accepted every key AND appended it to the
-// canonical known_hosts, so an unverified key observed during the insecure
-// window stayed trusted after the mode was turned off. It is deleted;
-// insecure mode now uses ssh.InsecureIgnoreHostKey and enrolls nothing.
 
 // Run executes a command and returns its stdout (trimmed), bounded by the
 // capture budget (F009). Overflow returns ErrOutputLimit — the truncated
