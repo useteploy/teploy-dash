@@ -41,6 +41,13 @@ test('the file parser refuses what is not one key', () => {
   assert.throws(() => age.parseIdentityFile('hello\n'), /does not look like/);
 });
 
+test('generates and reloads a hybrid recovery key in the browser', async () => {
+  const { identity, publicKey } = await age.generate('pq');
+  assert.match(identity, /^AGE-SECRET-KEY-PQ-1/);
+  assert.match(publicKey, /^age1pq1/);
+  assert.equal(await age.derivePublic(age.parseIdentityFile(identity).identity), publicKey);
+});
+
 test('reads a real age-keygen file and matches its public key', async () => {
   const { identity } = age.parseIdentityFile(keyFile);
   const expected = /public key: (age1[0-9a-z]+)/.exec(keyFile)[1];

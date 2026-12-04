@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"filippo.io/age"
 	"github.com/useteploy/teploy-dash/internal/b2"
 	"github.com/useteploy/teploy-dash/internal/cli"
 	"github.com/useteploy/teploy-dash/internal/monitor"
@@ -52,9 +53,8 @@ const (
 )
 
 var (
-	backupAgeRecipientRE = regexp.MustCompile(`^age1[0-9a-z]{58}$`)
-	backupFingerprintRE  = regexp.MustCompile(`^[A-Za-z0-9:._+/=-]{1,128}$`)
-	backupKeyNameBadRE   = regexp.MustCompile(`[^a-zA-Z0-9-]+`)
+	backupFingerprintRE = regexp.MustCompile(`^[A-Za-z0-9:._+/=-]{1,128}$`)
+	backupKeyNameBadRE  = regexp.MustCompile(`[^a-zA-Z0-9-]+`)
 )
 
 // backupSetupRecord is what the flow remembers. Key ids identify a key but cannot use
@@ -132,6 +132,7 @@ func (b *backupState) setupLocked() *backupSetupRecord {
 // ── the CLI's envelopes ──────────────────────────────────────────────────────
 
 type backupPreflightTool struct {
+	Hybrid  *bool  `json:"hybrid,omitempty"`
 	State   string `json:"state"`
 	Version string `json:"version,omitempty"`
 	Detail  string `json:"detail,omitempty"`
@@ -1508,6 +1509,16 @@ func (s *Server) handleSetupOwners(w http.ResponseWriter, r *http.Request) {
 
 // ── recovery key ─────────────────────────────────────────────────────────────
 
+// validBackupRecipient accepts one canonical native age public key.
+func validBackupRecipient(key string) bool {
+	if strings.HasPrefix(key, "age1pq1") {
+		r, err := age.ParseHybridRecipient(key)
+		return err == nil && r.String() == key
+	}
+	r, err := age.ParseX25519Recipient(key)
+	return err == nil && r.String() == key
+}
+
 // handleSetupRecovery records a public key the browser made and proved against the
 // saved file. It reaches the servers when backups are turned on.
 func (s *Server) handleSetupRecovery(w http.ResponseWriter, r *http.Request) {
@@ -1519,8 +1530,8 @@ func (s *Server) handleSetupRecovery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "invalid request body")
 		return
 	}
-	if !backupAgeRecipientRE.MatchString(body.PublicKey) {
-		writeError(w, "That is not a public recovery key. It starts with age1.")
+	if !validBackupRecipient(body.PublicKey) {
+		writeError(w, "Enter one valid native age public recovery key (age1... or age1pq1...).")
 		return
 	}
 	if !s.requireReauth(w, r, body.Password) {

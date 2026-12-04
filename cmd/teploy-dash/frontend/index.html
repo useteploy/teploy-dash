@@ -2117,6 +2117,9 @@
                       <template x-for="w in sv.warnings || []" :key="w"><p class="text-muted" x-text="w"></p></template>
                       <template x-for="a in sv.actions || []" :key="a"><p class="text-muted" x-text="a"></p></template>
                       <label class="checkbox-label" x-show="(sv.needs_tools || []).length"><input type="checkbox" x-model="setupInstall[sv.server]"> <span x-text="'Install ' + (sv.needs_tools || []).join(', ') + ' on this server'"></span></label>
+                      <label class="checkbox-label" x-show="sv.tools?.age?.hybrid === false && !(sv.needs_tools || []).length">
+                        <input type="checkbox" x-model="setupInstall[sv.server]"> Install hybrid-capable age on this server
+                      </label>
                       <label class="checkbox-label" x-show="sv.needs_upgrade"><input type="checkbox" x-model="setupUpgrade[sv.server]"> <span x-text="'Update teploy on this server to ' + (sv.cli_version || 'the latest')"></span></label>
                     </div>
                   </template>
@@ -2246,7 +2249,12 @@
                   <template x-if="!recovery.public_key">
                     <div>
                       <p>This key opens your backups if a server is lost. Your browser makes it, and Dash never sees it. If you lose the file, nobody can read those backups.</p>
-                      <button class="btn" x-show="!recoveryGen" :disabled="setupBusy" @click="generateRecovery()">Make my key</button>
+                      <div class="header-actions" x-show="!recoveryGen">
+                        <button class="btn" :disabled="setupBusy" @click="generateRecovery('classical')">Make a classical key</button>
+                        <button class="btn" :disabled="setupBusy" @click="generateRecovery('pq')">Make a hybrid key</button>
+                      </div>
+                      <p x-show="!recoveryGen">Hybrid backups require hybrid-capable age on every server you enable.</p>
+                      <p class="setup-error" x-show="!recoveryGen && recoveryError" x-text="recoveryError"></p>
                       <template x-if="recoveryGen">
                         <div>
                           <div class="header-actions">
@@ -2512,13 +2520,15 @@
                   : 'none yet — backups are unencrypted'"></span>
               </div>
 
-              <template x-if="!recovery.public_key && !keygen">
+              <template x-if="!keygen && (!recovery.public_key || !recovery.public_key.startsWith('age1pq1'))">
                 <div>
                   <p class="text-muted">Backups are encrypted to the owner recovery key and each server's own identity. The private key is shown once, stored nowhere by Dash, and is the only way back when a server is lost.</p>
                   <div class="form-row">
                     <label>Dash password (re-authentication)<input type="password" x-model="reauthPassword" autocomplete="current-password"></label>
                   </div>
-                  <button class="btn" @click="generateKey()" :disabled="keygenBusy" x-text="keygenBusy ? 'Generating…' : 'Generate recovery key'"></button>
+                  <button class="btn" x-show="!recovery.public_key" @click="generateKey('classical')" :disabled="keygenBusy">Generate a classical key</button>
+                  <button class="btn" @click="generateKey('pq')" :disabled="keygenBusy">Generate a hybrid key</button>
+                  <p class="text-muted" x-show="recovery.public_key">Keep your previous recovery key for older backups. Hybrid writes require hybrid-capable age on each host.</p>
                 </div>
               </template>
 

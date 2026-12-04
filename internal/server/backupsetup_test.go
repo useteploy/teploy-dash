@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/useteploy/teploy-dash/internal/b2"
 	"github.com/useteploy/teploy-dash/internal/caps"
 	"github.com/useteploy/teploy-dash/internal/cli"
@@ -1398,9 +1399,52 @@ func TestSetupRecovery_OnlyAPublicKey(t *testing.T) {
 	if rec := postJSON(t, s, "/api/backups/setup/recovery", map[string]any{"public_key": testRecipient}); rec.Code != http.StatusOK {
 		t.Fatalf("%d", rec.Code)
 	}
-	other := "age1" + strings.Repeat("q", 58)
+	hybrid, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := hybrid.Recipient().String()
 	if rec := postJSON(t, s, "/api/backups/setup/recovery", map[string]any{"public_key": other}); rec.Code != http.StatusConflict {
 		t.Fatalf("%d", rec.Code)
+	}
+	pqServer, _, _ := newSetupServer(t)
+	if rec := postJSON(t, pqServer, "/api/backups/setup/recovery", map[string]any{"public_key": testRecipient + "\n" + other}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("mixed recipient set: %d", rec.Code)
+	}
+	if rec := postJSON(t, pqServer, "/api/backups/setup/recovery", map[string]any{"public_key": other}); rec.Code != http.StatusOK {
+		t.Fatalf("hybrid recovery recipient: %d", rec.Code)
+	}
+
+}
+
+func TestBackupPolicySubmissionNativeRecipients(t *testing.T) {
+	hybrid, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq := hybrid.Recipient().String()
+	for _, tc := range []struct {
+		name, recipient string
+		valid           bool
+	}{
+		{"classical", testRecipient, true},
+		{"hybrid", pq, true},
+		{"mixed", testRecipient + "\n" + pq, false},
+		{"invalid", "age1pq1invalid", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c, _ := newSetupServer(t)
+			_, err := s.applyBackupPolicy(context.Background(), "prod", backupPolicyApply{
+				Interval: "24h", Recipient: tc.recipient,
+			})
+			if tc.valid {
+				if err != nil || !subsequence(policySetArgs(c, "prod"), []string{"--recipient", tc.recipient}) {
+					t.Fatalf("policy did not forward the validated recipient: %v", err)
+				}
+			} else if err == nil || c.countOf("backup-policy", "set") != 0 {
+				t.Fatal("invalid recipient reached the CLI")
+			}
+		})
 	}
 }
 
