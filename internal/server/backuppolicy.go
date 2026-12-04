@@ -183,6 +183,7 @@ func (s *Server) handleBackupKeyGenerate(w http.ResponseWriter, r *http.Request)
 	}
 	var body struct {
 		Password string `json:"password"`
+		Type     string `json:"type"`
 	}
 	if err := strictDecode(r, &body); err != nil {
 		writeError(w, "invalid request body")
@@ -192,6 +193,14 @@ func (s *Server) handleBackupKeyGenerate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	args := []string{"backup", "keygen", "--json"}
+	switch body.Type {
+	case "", "classical":
+	case "pq":
+		args = append(args, "--type", "pq")
+	default:
+		writeError(w, "Choose a classical or hybrid recovery key.")
+		return
+	}
 	result, err := s.runCLI(r.Context(), args...)
 	if err == nil {
 		err = cli.CheckExit(result)
@@ -206,7 +215,8 @@ func (s *Server) handleBackupKeyGenerate(w http.ResponseWriter, r *http.Request)
 		PrivateKey string `json:"private_key"`
 	}
 	if _, err := cli.ParseJSON(result.Stdout); err != nil || json.Unmarshal([]byte(result.Stdout), &out) != nil ||
-		!strings.HasPrefix(out.PublicKey, "age1") || !strings.HasPrefix(out.PrivateKey, "AGE-SECRET-KEY-") {
+		!validBackupRecipient(out.PublicKey) || !strings.HasPrefix(out.PrivateKey, "AGE-SECRET-KEY-") ||
+		strings.HasPrefix(out.PublicKey, "age1pq1") != (body.Type == "pq") {
 		writeErrorStatus(w, "The teploy CLI returned something other than a key.", http.StatusBadGateway)
 		return
 	}
@@ -281,8 +291,15 @@ func (s *Server) handleBackupKeyConfirm(w http.ResponseWriter, r *http.Request) 
 		return nil
 	})
 	allOK := len(results) > 0
+	anyOK := false
 	for _, res := range results {
 		allOK = allOK && res.OK
+		anyOK = anyOK || res.OK
+	}
+	// Keep the current recovery record if no server accepted the new key.
+	if !anyOK {
+		writeData(w, map[string]any{"servers": results, "all_ok": false})
+		return
 	}
 	now := time.Now().UTC()
 	b.mu.Lock()
@@ -354,7 +371,7 @@ func (s *Server) handleBackupDrill(w http.ResponseWriter, r *http.Request) {
 	case !fetched.Encrypted:
 		writeError(w, "That fetch did not decrypt anything.")
 		return
-	case !plausiblePlaintextSize(object.SizeBytes, fetched.SizeBytes):
+	case !plausiblePlaintextSizeForRecipient(object.SizeBytes, fetched.SizeBytes, rec.PublicKey):
 		writeError(w, fmt.Sprintf("The reported size (%d bytes) does not fit a %d-byte encrypted object. Run the command again and paste its output unchanged.", fetched.SizeBytes, object.SizeBytes))
 		return
 	}
@@ -369,10 +386,17 @@ func (s *Server) handleBackupDrill(w http.ResponseWriter, r *http.Request) {
 // recipient), a 16-byte nonce and 16 bytes per 64 KiB chunk, so the difference
 // between ciphertext and plaintext is small and known.
 func plausiblePlaintextSize(cipher, plain int64) bool {
+	return plausiblePlaintextSizeForRecipient(cipher, plain, "")
+}
+
+func plausiblePlaintextSizeForRecipient(cipher, plain int64, recipient string) bool {
 	if plain <= 0 || plain >= cipher {
 		return false
 	}
 	maxOverhead := 2048 + 16*(plain/65536+2)
+	if strings.HasPrefix(recipient, "age1pq1") {
+		maxOverhead += 4096
+	}
 	return cipher-plain <= maxOverhead
 }
 
@@ -620,6 +644,9 @@ type backupPolicyApply struct {
 // owner should know about its heartbeat.
 func (s *Server) applyBackupPolicy(ctx context.Context, name string, p backupPolicyApply) (string, error) {
 	interval, ret, volumes, volumeMaxGB, recipient := p.Interval, p.Retention, p.Volumes, p.VolumeMaxGB, p.Recipient
+	if recipient != "" && !validBackupRecipient(recipient) {
+		return "", fmt.Errorf("expected one native age recovery recipient")
+	}
 	current, err := s.readBackupPolicyShow(ctx, name)
 	if err != nil {
 		return "", err

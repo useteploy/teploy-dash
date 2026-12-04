@@ -6,12 +6,12 @@
 // age-encryption would otherwise crash with a TypeError. forceWebCryptoOff makes it
 // use its bundled pure-JS X25519. The package's exports expose only dist/index.js,
 // hence the relative path through node_modules.
-import { Decrypter, generateIdentity, identityToRecipient } from 'age-encryption';
+import { Decrypter, generateHybridIdentity, generateIdentity, identityToRecipient } from 'age-encryption';
 import { forceWebCryptoOff } from './node_modules/age-encryption/dist/x25519.js';
 
 forceWebCryptoOff(true);
 
-const IDENTITY_RE = /^AGE-SECRET-KEY-1[0-9A-Z]+$/;
+const IDENTITY_RE = /^AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+$/;
 
 // parseIdentityFile reads a saved key file: comment lines (#) and blank lines are
 // skipped, and exactly one identity is expected. Comment lines "# name: value" are
@@ -36,8 +36,8 @@ function parseIdentityFile(text) {
   return { identity: identities[0], notes };
 }
 
-async function generate() {
-  const identity = await generateIdentity();
+async function generate(type = "classical") {
+  const identity = await (type === "pq" ? generateHybridIdentity() : generateIdentity());
   return { identity, publicKey: await identityToRecipient(identity) };
 }
 

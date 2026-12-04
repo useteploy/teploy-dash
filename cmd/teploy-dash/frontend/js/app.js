@@ -4426,12 +4426,12 @@ document.addEventListener('alpine:init', () => {
           '',
         ].join('\n');
       },
-      async generateRecovery() {
+      async generateRecovery(type = "classical") {
         this.setupBusy = true;
         this.recoveryError = '';
         try {
           const age = await this.ageLib();
-          const { identity, publicKey } = await age.generate();
+          const { identity, publicKey } = await age.generate(type);
           this.recoveryGen = { publicKey, fileText: this.recoveryFileText(identity, publicKey), fileName: 'teploy-recovery-key.txt' };
           this.recoveryProven = false;
         } catch (e) { this.recoveryError = e.message; }
@@ -4832,10 +4832,10 @@ document.addEventListener('alpine:init', () => {
       this.storageBusy = false;
     },
 
-    async generateKey() {
+    async generateKey(type = 'classical') {
       this.keygenBusy = true;
       try {
-        this.keygen = await api.post('/api/backups/recovery-key/generate', { password: this.reauthPassword });
+        this.keygen = await api.post('/api/backups/recovery-key/generate', { password: this.reauthPassword, type });
         this.reauthPassword = '';
         showToast('Key generated — it is shown once and stored nowhere', 'info');
       } catch (e) { showToast(e.message, 'error'); }
@@ -4846,7 +4846,13 @@ document.addEventListener('alpine:init', () => {
       if (!this.keygen) return;
       this.keyConfirmedBusy = true;
       try {
-        await api.post('/api/backups/recovery-key/confirm', { password: this.reauthPassword, public_key: this.keygen.public_key });
+        const result = await api.post('/api/backups/recovery-key/confirm', { password: this.reauthPassword, public_key: this.keygen.public_key });
+        if (!result.all_ok) {
+          const failures = (result.servers || []).filter(server => !server.ok);
+          showToast(failures.map(server => server.server + ': ' + server.error).join('; ') || 'No server accepted the recovery key.', 'error');
+          this.keyConfirmedBusy = false;
+          return;
+        }
         this.keygen = null;
         this.reauthPassword = '';
         await this.load();
