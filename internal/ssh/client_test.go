@@ -41,50 +41,14 @@ func TestHostKeyCallback_MalformedTrustStoreFailsClosed(t *testing.T) {
 	}
 }
 
-// A17: trust-on-first-use applies only while the file is genuinely absent;
-// once a key is recorded, a different key of the same type is a mismatch.
-func TestAcceptNewHostKeyCallback_TOFUMismatch(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "known_hosts")
-	cb := acceptNewHostKeyCallback(path)
-	remote := &net.TCPAddr{IP: net.ParseIP("10.0.0.9"), Port: 22}
-
-	first := testHostKey(t)
-	if err := cb("server.test:22", remote, first); err != nil {
-		t.Fatalf("first-use acceptance failed: %v", err)
-	}
-	// Recorded and matching now verifies clean.
-	if err := cb("server.test:22", remote, first); err != nil {
-		t.Fatalf("recorded key rejected: %v", err)
-	}
-	// A different key of the same type = possible MITM.
-	other := testHostKey(t)
-	if err := cb("server.test:22", remote, other); err == nil {
-		t.Fatal("key mismatch accepted")
+func TestHostKeyCallback_MissingTrustStoreFailsClosed(t *testing.T) {
+	t.Setenv("TEPLOY_SSH_KNOWN_HOSTS", filepath.Join(t.TempDir(), "known_hosts"))
+	t.Setenv("TEPLOY_DASH_SSH_INSECURE", "1")
+	if _, err := hostKeyCallback(); err == nil {
+		t.Fatal("missing trust store was accepted")
 	}
 }
 
-// A17: an unknown key whose trust record cannot persist is refused, not
-// silently accepted.
-func TestAcceptNewHostKeyCallback_RecordFailureFailsClosed(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: permission-based failure does not trigger")
-	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(dir, 0700) })
-	path := filepath.Join(dir, "known_hosts")
-
-	cb := acceptNewHostKeyCallback(path)
-	err := cb("server.test:22", &net.TCPAddr{}, testHostKey(t))
-	if err == nil {
-		t.Fatal("unpersistable trust record was accepted")
-	}
-}
-
-// A17 (regression shape): with an existing, valid trust store the strict
-// knownhosts callback is used — an unknown host is rejected there too.
 func TestHostKeyCallback_ExistingStoreIsStrict(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "known_hosts")
@@ -102,6 +66,9 @@ func TestHostKeyCallback_ExistingStoreIsStrict(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("10.0.0.9"), Port: 22}
 	if err := cb("server.test:22", remote, key); err != nil {
 		t.Fatalf("recorded key rejected: %v", err)
+	}
+	if err := cb("unknown.test:22", remote, key); err == nil {
+		t.Fatal("unknown host accepted")
 	}
 	unknown := testHostKey(t)
 	if err := cb("server.test:22", remote, unknown); err == nil {

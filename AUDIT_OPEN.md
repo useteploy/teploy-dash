@@ -2672,3 +2672,10 @@ shared dialog; their flows are covered by existing tests). The sources
 "UI surface" item under the webhook remainders above now has a table,
 detail, delete and delivery history; the per-forge freshness items stay
 open.
+
+### Dash staging SSH and CLI bootstrap
+
+Administrator-enrolled host keys replace A17/A30 first-use enrollment in
+Dash. The deployment template now mounts the key and trust store read-only,
+and both Dockerfiles verify the CLI against pinned archive digests.
+See [SSH trust and service keys](docs/ssh-trust.md).

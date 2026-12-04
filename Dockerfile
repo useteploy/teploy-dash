@@ -22,25 +22,29 @@ FROM alpine:3.21
 # which teploy-dash itself never does.
 RUN apk add --no-cache ca-certificates tzdata wget tini git rsync openssh-client
 
-# Teploy CLI — used by dash to delegate deploy/rollback actions.
-#
-# Verified against checksums.txt before extraction, and resolved through
-# TARGETARCH, matching Dockerfile.goreleaser. This file previously piped the
-# download straight into tar on a hardcoded amd64 URL — and this is the file a
-# source build uses, so the image running in production was the one NOT
-# checking what it executed.
+# Bootstrap pins captured from GitHub's v0.1.56 release asset metadata.
+# A different release requires an independently approved digest build arg.
 ARG TARGETARCH
 ARG TEPLOY_VERSION=v0.1.56
-RUN set -eux; \
-    archive="teploy_linux_${TARGETARCH:-amd64}.tar.gz"; \
-    release_url="https://github.com/useteploy/teploy-cli/releases/download/${TEPLOY_VERSION}"; \
-    wget -qO "/tmp/${archive}" "${release_url}/${archive}"; \
-    wget -qO /tmp/checksums.txt "${release_url}/checksums.txt"; \
-    grep "  ${archive}$" /tmp/checksums.txt > /tmp/teploy.sha256; \
-    (cd /tmp && sha256sum -c teploy.sha256); \
-    tar xzf "/tmp/${archive}" -C /usr/local/bin teploy; \
+ARG TEPLOY_SHA256
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac; \
+    digest="${TEPLOY_SHA256:-}"; \
+    if [ -z "$digest" ]; then \
+        case "${TEPLOY_VERSION}:$arch" in \
+            v0.1.56:amd64) digest=7d3c514c7a42a7223479ff9aedbe7fe2eac202af9f108573ee3d77c2106e642c ;; \
+            v0.1.56:arm64) digest=41e858d00107e191f3328240f84984be0e3101374e16c0239abf1e3583a16155 ;; \
+            *) echo "TEPLOY_SHA256 is required for this release" >&2; exit 1 ;; \
+        esac; \
+    fi; \
+    echo "$digest" | grep -Eq '^[0-9a-f]{64}$'; \
+    archive="teploy_linux_${arch}.tar.gz"; \
+    wget -qO "/tmp/$archive" "https://github.com/useteploy/teploy-cli/releases/download/${TEPLOY_VERSION}/$archive"; \
+    printf '%s  %s\n' "$digest" "/tmp/$archive" | sha256sum -c -; \
+    tar xzf "/tmp/$archive" -C /usr/local/bin teploy; \
     chmod +x /usr/local/bin/teploy; \
-    rm -f "/tmp/${archive}" /tmp/checksums.txt /tmp/teploy.sha256; \
+    rm -f "/tmp/$archive"; \
     teploy version
 
 COPY --from=builder /teploy-dash /usr/local/bin/teploy-dash
