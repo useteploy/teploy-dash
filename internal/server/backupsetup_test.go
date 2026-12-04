@@ -1448,6 +1448,37 @@ func TestBackupPolicySubmissionNativeRecipients(t *testing.T) {
 	}
 }
 
+// The Linux acceptance fixture provisions and enrolls a loopback SSH host
+// using the same teploy binary used by Dash's strict subprocess runner.
+func TestBackupPolicySubmissionRealCLI(t *testing.T) {
+	if os.Getenv("TEPLOY_TEST_LINUX_AGE") != "1.4.0" {
+		t.Skip("run scripts/test-pq-age-migration.sh in the CLI checkout")
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		t.Fatal("test requires an isolated Docker filesystem")
+	}
+	fixtureHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := newSetupServer(t)
+	t.Setenv("HOME", fixtureHome)
+	s.runCLI = cli.RunContext
+	identity, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient := identity.Recipient().String()
+	ctx := context.Background()
+	if _, err := s.applyBackupPolicy(ctx, "prod", backupPolicyApply{Interval: "24h", Recipient: recipient}); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := s.readBackupPolicyShow(ctx, "prod")
+	if err != nil || policy.Recipient != recipient {
+		t.Fatalf("real CLI did not persist the submitted hybrid recipient: %v", err)
+	}
+}
+
 // ── turning on ───────────────────────────────────────────────────────────────
 
 func setRecipient(s *Server) {
