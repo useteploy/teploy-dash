@@ -48,7 +48,8 @@ at startup and before delegation, and sets `TEPLOY_SSH_STRICT=1` on each call.
 The Dash integration test compiles the adjacent `teploy-cli` checkout and uses
 a loopback SSH server. Set `TEPLOY_TEST_CLI_SOURCE` for another checkout and
 `TEPLOY_TEST_LEGACY_CLI` to an absolute path to a legacy CLI (such as
-`v0.1.56`) to also test legacy rejection.
+`v0.1.56`) to also test legacy rejection. CI provisions both fixtures from
+`ci/strict-cli.pin` and fails closed if either is missing.
 
 ## Break glass after a host-key change
 

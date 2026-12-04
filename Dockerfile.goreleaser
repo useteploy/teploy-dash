@@ -30,7 +30,8 @@ RUN --mount=type=bind,from=teploy-input,target=/teploy-input set -eu; \
     tar xzf "$archive" -C /usr/local/bin teploy; \
     chmod +x /usr/local/bin/teploy; \
     rm -f "$archive"; \
-    if [ "$(TEPLOY_SSH_STRICT=1 /usr/local/bin/teploy version --ssh-strict)" != teploy-ssh-strict-v1 ]; then \
+    probe="$(TEPLOY_SSH_STRICT=1 /usr/local/bin/teploy version --ssh-strict)"; \
+    if [ "$probe" != teploy-ssh-strict-v1 ]; then \
         echo "The pinned teploy CLI does not support TEPLOY_SSH_STRICT=1" >&2; exit 1; \
     fi
 
