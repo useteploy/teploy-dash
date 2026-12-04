@@ -32,13 +32,23 @@ enrolled trust store in this volume. Dash still writes state to
 Port 3456 binds to loopback by default. Reach it over an authenticated
 management tunnel, or set `bind` to the deployment host's management IP.
 
-The Dockerfiles verify the pinned CLI release archive before extraction.
-The v0.1.56 pins were recorded from GitHub's release asset digest metadata.
-For another approved version supply both `--build-arg TEPLOY_VERSION=TAG`
-and `--build-arg TEPLOY_SHA256=HEX` for the target architecture. Authenticate
-the new digest independently before building. Native Dash deployments should
-pair with a CLI that supports `TEPLOY_SSH_STRICT=1`, which Dash sets for every
-delegated command.
+Production Dash image releases must pin the first signed strict-capable
+teploy-cli release (`v0.1.57` or later) and its independently verified archive
+SHA-256 for each architecture. Set the release repository variables
+`TEPLOY_CLI_VERSION`, `TEPLOY_CLI_SHA256_AMD64` and
+`TEPLOY_CLI_SHA256_ARM64` to those pins. For a direct Docker build, pass
+`--build-arg TEPLOY_VERSION=TAG` and `--build-arg TEPLOY_SHA256=HEX`.
+For a local staging build, package a compiled Linux `teploy` at the root of a
+tar.gz named `teploy.tar.gz` and pass `--build-context teploy-input=DIR`
+with the same digest arg.
+Both Dockerfiles verify the archive before extraction and assert
+`teploy version --ssh-strict` during build. Dash also checks the installed CLI
+at startup and before delegation, and sets `TEPLOY_SSH_STRICT=1` on each call.
+
+The Dash integration test compiles the adjacent `teploy-cli` checkout and uses
+a loopback SSH server. Set `TEPLOY_TEST_CLI_SOURCE` for another checkout and
+`TEPLOY_TEST_LEGACY_CLI` to an absolute path to a legacy CLI (such as
+`v0.1.56`) to also test legacy rejection.
 
 ## Break glass after a host-key change
 

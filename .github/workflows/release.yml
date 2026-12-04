@@ -44,4 +44,7 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TEPLOY_CLI_VERSION: ${{ vars.TEPLOY_CLI_VERSION }}
+          TEPLOY_CLI_SHA256_AMD64: ${{ vars.TEPLOY_CLI_SHA256_AMD64 }}
+          TEPLOY_CLI_SHA256_ARM64: ${{ vars.TEPLOY_CLI_SHA256_ARM64 }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
