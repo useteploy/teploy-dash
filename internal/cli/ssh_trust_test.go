@@ -114,11 +114,11 @@ func TestDelegationRequiresEnrolledTrust(t *testing.T) {
 	bin := t.TempDir()
 	source := os.Getenv("TEPLOY_TEST_CLI_SOURCE")
 	if source == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI must set TEPLOY_TEST_CLI_SOURCE to a pinned strict-capable teploy-cli checkout")
+		}
 		source = filepath.Join("..", "..", "..", "teploy-cli")
 		if _, err := os.Stat(filepath.Join(source, "go.mod")); os.IsNotExist(err) {
-			if os.Getenv("CI") != "" {
-				t.Fatal("CI must set TEPLOY_TEST_CLI_SOURCE to a pinned strict-capable teploy-cli checkout")
-			}
 			t.Skip("set TEPLOY_TEST_CLI_SOURCE to a strict-capable teploy-cli checkout")
 		}
 	}
@@ -196,12 +196,23 @@ func TestDelegationRejectsLegacyCLI(t *testing.T) {
 		}
 		t.Skip("set TEPLOY_TEST_LEGACY_CLI to a compiled legacy teploy CLI")
 	}
+	if !filepath.IsAbs(legacy) {
+		t.Fatalf("TEPLOY_TEST_LEGACY_CLI must be an absolute path, got %q", legacy)
+	}
+	info, err := os.Stat(legacy)
+	if err != nil {
+		t.Fatalf("stat TEPLOY_TEST_LEGACY_CLI %q: %v", legacy, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		t.Fatalf("TEPLOY_TEST_LEGACY_CLI %q must be an executable regular file (mode %v)", legacy, info.Mode())
+	}
 	bin := t.TempDir()
-	if err := os.Symlink(legacy, filepath.Join(bin, "teploy")); err != nil {
+	linkPath := filepath.Join(bin, "teploy")
+	if err := os.Symlink(legacy, linkPath); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if out, err := exec.Command("teploy", "version").CombinedOutput(); err != nil {
+	t.Setenv("PATH", bin)
+	if out, err := exec.Command(linkPath, "version").CombinedOutput(); err != nil {
 		t.Fatalf("legacy CLI is unusable: %v\n%s", err, out)
 	}
 	if _, err := strictCommand(t.Context(), []string{"version"}); err == nil || !strings.Contains(err.Error(), "does not verify support") {
