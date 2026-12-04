@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -101,12 +100,7 @@ func TestOperationAPIEnqueueGetAndSSEReplay(t *testing.T) {
 }
 
 func TestLegacyMutationFlowsReturnAcceptedOperation(t *testing.T) {
-	dir := t.TempDir()
-	cliPath := dir + "/teploy"
-	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\necho '{}'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fakeTeploy(t, "echo '{}'\n")
 	server := operationTestServer(t, false)
 
 	tests := []struct {
@@ -190,11 +184,7 @@ func jsonNumber(value uint64) string {
 // so they deliberately answer inline instead of enqueueing an operation.
 // Pinned as a test so the distinction survives future refactors.
 func TestInstantTogglesStaySynchronous(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(dir+"/teploy", []byte("#!/bin/sh\necho '{}'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fakeTeploy(t, "echo '{}'\n")
 	server := operationTestServer(t, false)
 
 	for _, action := range []string{"lock", "unlock"} {

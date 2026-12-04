@@ -136,6 +136,29 @@ func localCLICommand(args []string) bool {
 		(len(args) >= 2 && args[0] == "registry" && (args[1] == "list" || args[1] == "login"))
 }
 
+// CheckStrictSSH verifies the protocol used by the installed CLI before Dash
+// delegates operations or starts serving requests.
+func CheckStrictSSH(ctx context.Context) error {
+	path, err := exec.LookPath("teploy")
+	if err != nil {
+		return err
+	}
+	return checkStrictSSH(ctx, path)
+}
+
+func checkStrictSSH(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "version", "--ssh-strict")
+	cmd.Env = append(os.Environ(), "TEPLOY_SSH_STRICT=1")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil || string(out) != "teploy-ssh-strict-v1\n" {
+		return errors.New("installed teploy CLI does not verify support for TEPLOY_SSH_STRICT=1; install a strict-capable release")
+	}
+	return nil
+}
+
 func strictCommand(ctx context.Context, args []string) (*exec.Cmd, error) {
 	for _, arg := range args {
 		if arg == "--accept-new" || strings.HasPrefix(arg, "--accept-new=") {
@@ -143,9 +166,14 @@ func strictCommand(ctx context.Context, args []string) (*exec.Cmd, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, "teploy", args...)
-	if cmd.Err == nil && !localCLICommand(args) {
-		if err := dashssh.CheckDelegateTrust(); err != nil {
+	if cmd.Err == nil {
+		if err := checkStrictSSH(ctx, cmd.Path); err != nil {
 			return nil, err
+		}
+		if !localCLICommand(args) {
+			if err := dashssh.CheckDelegateTrust(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	cmd.Env = append(os.Environ(), "TEPLOY_SSH_STRICT=1")

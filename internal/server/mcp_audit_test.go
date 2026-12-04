@@ -54,11 +54,25 @@ exit 0
 // through the CLI delegate rather than the injected runner (env set/unset).
 func fakeTeploy(t *testing.T, script string) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "teploy"), []byte("#!/bin/sh\n"+script), 0700); err != nil {
+	fakeTeployAt(t, t.TempDir(), script)
+}
+
+func fakeTeployAt(t *testing.T, dir, script string) {
+	t.Helper()
+	const probe = `if [ "$1 $2" = "version --ssh-strict" ]; then echo teploy-ssh-strict-v1; exit 0; fi`
+	if err := os.WriteFile(filepath.Join(dir, "teploy"), []byte("#!/bin/sh\n"+probe+"\n"+script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TEPLOY_SSH_KNOWN_HOSTS", "")
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "known_hosts"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // auditEntries returns every retained audit entry, newest first.

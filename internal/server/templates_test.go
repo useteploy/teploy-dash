@@ -31,12 +31,7 @@ func fakeTemplateCLI(t *testing.T, catalog string) string {
 	if err := os.WriteFile(catalogPath, []byte(catalog), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cliPath := filepath.Join(dir, "teploy")
-	script := "#!/bin/sh\ncat " + catalogPath + "\n"
-	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fakeTeployAt(t, dir, "cat "+catalogPath+"\n")
 	return catalogPath
 }
 

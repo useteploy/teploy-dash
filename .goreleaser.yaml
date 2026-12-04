@@ -89,6 +89,8 @@ dockers:
       - 'ghcr.io/useteploy/teploy-dash:latest-amd64'
     build_flag_templates:
       - '--platform=linux/amd64'
+      - '--build-arg=TEPLOY_VERSION={{ .Env.TEPLOY_CLI_VERSION }}'
+      - '--build-arg=TEPLOY_SHA256={{ .Env.TEPLOY_CLI_SHA256_AMD64 }}'
       - '--label=org.opencontainers.image.title={{ .ProjectName }}'
       - '--label=org.opencontainers.image.version={{ .Version }}'
       - '--label=org.opencontainers.image.revision={{ .FullCommit }}'
@@ -104,6 +106,8 @@ dockers:
       - 'ghcr.io/useteploy/teploy-dash:latest-arm64'
     build_flag_templates:
       - '--platform=linux/arm64'
+      - '--build-arg=TEPLOY_VERSION={{ .Env.TEPLOY_CLI_VERSION }}'
+      - '--build-arg=TEPLOY_SHA256={{ .Env.TEPLOY_CLI_SHA256_ARM64 }}'
       - '--label=org.opencontainers.image.title={{ .ProjectName }}'
       - '--label=org.opencontainers.image.version={{ .Version }}'
       - '--label=org.opencontainers.image.revision={{ .FullCommit }}'

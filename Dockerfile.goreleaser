@@ -1,34 +1,38 @@
 # Runtime-only image for goreleaser. The frontend is embedded in the binary
 # via go:embed, so the image just copies the goreleaser-built binary in — no
 # Go or Node toolchain at image-build time.
+# Local builds may override this stage with a named archive context.
+FROM alpine:3.21 AS teploy-input
+
 FROM alpine:3.21
 # tini is PID 1 (see ENTRYPOINT): it reaps orphaned healthcheck processes,
 # which teploy-dash itself never does.
 RUN apk add --no-cache ca-certificates tzdata wget tini git rsync openssh-client
 
-# Bootstrap pins captured from GitHub's v0.1.56 release asset metadata.
-# A different release requires an independently approved digest build arg.
+# Supply a signed strict-capable release pin, or a locally built archive via
+# the teploy-input build context with its independently verified digest.
 ARG TARGETARCH
-ARG TEPLOY_VERSION=v0.1.56
+ARG TEPLOY_VERSION
 ARG TEPLOY_SHA256
-RUN set -eu; \
+RUN --mount=type=bind,from=teploy-input,target=/teploy-input set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac; \
-    digest="${TEPLOY_SHA256:-}"; \
-    if [ -z "$digest" ]; then \
-        case "${TEPLOY_VERSION}:$arch" in \
-            v0.1.56:amd64) digest=7d3c514c7a42a7223479ff9aedbe7fe2eac202af9f108573ee3d77c2106e642c ;; \
-            v0.1.56:arm64) digest=41e858d00107e191f3328240f84984be0e3101374e16c0239abf1e3583a16155 ;; \
-            *) echo "TEPLOY_SHA256 is required for this release" >&2; exit 1 ;; \
-        esac; \
-    fi; \
+    digest="${TEPLOY_SHA256:?provide the approved CLI archive digest}"; \
     echo "$digest" | grep -Eq '^[0-9a-f]{64}$'; \
-    archive="teploy_linux_${arch}.tar.gz"; \
-    wget -qO "/tmp/$archive" "https://github.com/useteploy/teploy-cli/releases/download/${TEPLOY_VERSION}/$archive"; \
-    printf '%s  %s\n' "$digest" "/tmp/$archive" | sha256sum -c -; \
-    tar xzf "/tmp/$archive" -C /usr/local/bin teploy; \
+    archive="/tmp/teploy_linux_${arch}.tar.gz"; \
+    if [ -f /teploy-input/teploy.tar.gz ]; then \
+        cp /teploy-input/teploy.tar.gz "$archive"; \
+    else \
+        version="${TEPLOY_VERSION:?provide the signed strict CLI release tag}"; \
+        wget -qO "$archive" "https://github.com/useteploy/teploy-cli/releases/download/$version/${archive##*/}"; \
+    fi; \
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -; \
+    tar xzf "$archive" -C /usr/local/bin teploy; \
     chmod +x /usr/local/bin/teploy; \
-    rm -f "/tmp/$archive"
+    rm -f "$archive"; \
+    if [ "$(TEPLOY_SSH_STRICT=1 /usr/local/bin/teploy version --ssh-strict)" != teploy-ssh-strict-v1 ]; then \
+        echo "The pinned teploy CLI does not support TEPLOY_SSH_STRICT=1" >&2; exit 1; \
+    fi
 
 COPY teploy-dash /usr/local/bin/teploy-dash
 

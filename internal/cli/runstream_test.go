@@ -82,12 +82,16 @@ func runStreamCancelAttempt(t *testing.T) bool {
 	t.Helper()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "teploy")
-	contents := "#!/bin/sh\necho ready\necho warning >&2\nsleep 8 &\nwait\n"
+	contents := "#!/bin/sh\nif [ \"$1 $2\" = \"version --ssh-strict\" ]; then echo teploy-ssh-strict-v1; exit 0; fi\necho ready\necho warning >&2\nsleep 8 &\nwait\n"
 	if err := os.WriteFile(script, []byte(contents), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TEPLOY_SSH_KNOWN_HOSTS", "")
+	writeTrustStore(t, home, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	var events []StreamEvent
 	var eventsMu sync.Mutex

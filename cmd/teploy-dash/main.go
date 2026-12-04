@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/useteploy/teploy-dash/internal/alert"
+	"github.com/useteploy/teploy-dash/internal/cli"
 	"github.com/useteploy/teploy-dash/internal/monitor"
 	"github.com/useteploy/teploy-dash/internal/outbox"
 	"github.com/useteploy/teploy-dash/internal/restoretest"
@@ -95,6 +96,12 @@ func run() error {
 	noAuth := flag.Bool("no-auth", false, "disable HTTP Basic Auth (DANGEROUS — local dev only)")
 	publicStatus := flag.Bool("public-status", false, "serve an unauthenticated /status page (monitor name + up/down + 24h uptime only)")
 	flag.Parse()
+
+	if cli.IsInstalled() {
+		if err := cli.CheckStrictSSH(context.Background()); err != nil {
+			return err
+		}
+	}
 
 	// Env fallback for the public status toggle (Docker-friendly).
 	if v := os.Getenv("TEPLOY_DASH_PUBLIC_STATUS"); v == "1" || v == "true" {
