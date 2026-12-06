@@ -337,38 +337,84 @@ func URLIsCredential(typ string) bool {
 	return typ == TypeSlack || typ == TypeDiscord
 }
 
-// channelTokenPurpose binds a sealed channel token to this field (secretbox AAD).
-const channelTokenPurpose = "teploy-dash/notifications/channel.token"
+// Purposes bind each sealed field to its place (secretbox AAD): a sealed
+// value copied into another field does not open.
+const (
+	channelTokenPurpose  = "teploy-dash/notifications/channel.token"
+	channelSecretPurpose = "teploy-dash/notifications/channel.secret"
+	channelSMTPPurpose   = "teploy-dash/notifications/channel.smtp_pass"
+	legacySecretPurpose  = "teploy-dash/notifications/webhook_secret"
+	legacySMTPPurpose    = "teploy-dash/notifications/smtp_pass"
+)
 
-// SealSecrets returns a copy of c whose channel tokens are sealed for
-// storage (AES-256-GCM under the data dir's master key). c is not modified.
+// secretFields lists every stored secret in c with its purpose: each
+// channel's token, signing secret and SMTP password, and the pre-v2 legacy
+// webhook secret and SMTP password.
+func (c *Config) secretFields() []struct {
+	label, purpose string
+	v              *string
+} {
+	type field = struct {
+		label, purpose string
+		v              *string
+	}
+	var out []field
+	for i := range c.Channels {
+		ch := &c.Channels[i]
+		out = append(out,
+			field{"channel " + ch.ID + " token", channelTokenPurpose, &ch.Token},
+			field{"channel " + ch.ID + " secret", channelSecretPurpose, &ch.Secret},
+			field{"channel " + ch.ID + " SMTP password", channelSMTPPurpose, &ch.SMTPPass},
+		)
+	}
+	out = append(out,
+		field{"legacy webhook secret", legacySecretPurpose, &c.WebhookSecret},
+		field{"legacy SMTP password", legacySMTPPurpose, &c.SMTPPass},
+	)
+	return out
+}
+
+// SealSecrets returns a copy of c whose stored secrets (channel tokens,
+// webhook/ship signing secrets, SMTP passwords) are sealed for storage
+// (AES-256-GCM under the data dir's master key). c is not modified.
 func (c Config) SealSecrets() (Config, error) {
 	out := c
 	out.Channels = append([]Channel(nil), c.Channels...)
-	for i := range out.Channels {
-		tok, err := secretbox.Seal(channelTokenPurpose, out.Channels[i].Token)
+	for _, f := range out.secretFields() {
+		sealed, err := secretbox.Seal(f.purpose, *f.v)
 		if err != nil {
-			return Config{}, fmt.Errorf("sealing channel %s token: %w", out.Channels[i].ID, err)
+			return Config{}, fmt.Errorf("sealing %s: %w", f.label, err)
 		}
-		out.Channels[i].Token = tok
+		*f.v = sealed
 	}
 	return out, nil
 }
 
-// OpenSecrets decrypts stored channel tokens in place. A legacy plaintext
-// token passes through (the next save seals it). One that no longer opens
-// (the master key was replaced) is dropped with a log line: deliveries then
-// fail visibly until the token is entered again.
+// HasPlaintextSecrets reports whether any stored secret is still a legacy
+// plaintext value (so the file should be rewritten sealed).
+func (c Config) HasPlaintextSecrets() bool {
+	for _, f := range c.secretFields() {
+		if *f.v != "" && !secretbox.IsSealed(*f.v) {
+			return true
+		}
+	}
+	return false
+}
+
+// OpenSecrets decrypts stored secrets in place. A legacy plaintext value
+// passes through (the next save seals it). One that no longer opens (the
+// master key was replaced) is dropped with a log line: deliveries then fail
+// visibly until the secret is entered again.
 func (c *Config) OpenSecrets() {
-	for i := range c.Channels {
-		if c.Channels[i].Token == "" {
+	for _, f := range c.secretFields() {
+		if *f.v == "" {
 			continue
 		}
-		tok, err := secretbox.Open(channelTokenPurpose, c.Channels[i].Token)
+		plain, err := secretbox.Open(f.purpose, *f.v)
 		if err != nil {
-			log.Printf("[alerts] channel %s: token unreadable (%v); enter it again", c.Channels[i].ID, err)
-			tok = ""
+			log.Printf("[alerts] %s unreadable (%v); enter it again", f.label, err)
+			plain = ""
 		}
-		c.Channels[i].Token = tok
+		*f.v = plain
 	}
 }

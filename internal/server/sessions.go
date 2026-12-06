@@ -13,15 +13,19 @@ import (
 	"github.com/useteploy/teploy-dash/internal/durable"
 )
 
-// Sessions are 30-day idle-sliding, capped at an absolute lifetime of
-// sessionMaxLifetime from sign-in however active they stay, and persisted beside users.json so a
+// Sessions are 7-day idle-sliding (sessionTTL), capped at an absolute lifetime
+// of sessionMaxLifetime (30 days) from sign-in however active they stay, and persisted beside users.json so a
 // restart or deploy does not sign anyone out. The file is keyed by SHA-256 of
 // the cookie token — a leaked sessions.json yields no usable cookies. Only
 // identity + epoch are stored: role and capabilities are rebuilt live from
 // the principal row on every request, and the epoch check still revokes a
 // persisted session the moment its principal's AuthEpoch moves.
 const (
-	sessionTTL = 30 * 24 * time.Hour
+	// sessionTTL is the idle timeout: a session unused this long expires.
+	sessionTTL = 7 * 24 * time.Hour
+	// legacySessionTTL is the sliding TTL sessions were written with before
+	// the absolute cap existed (Created unset); used only to anchor them.
+	legacySessionTTL = 30 * 24 * time.Hour
 	// sessionRenewAfter: a request renews the session only once its expiry
 	// is closer than sessionTTL-sessionRenewAfter, so an active session is
 	// rewritten (and its cookie re-set) at most about once a day.
@@ -88,12 +92,18 @@ func (g *authGate) loadSessions() {
 	for k, p := range f.Sessions {
 		created := p.Created
 		if created.IsZero() {
-			// A pre-cap session: its last renewal (exp - TTL) is the
-			// earliest anchor we can prove, so the cap counts from there.
-			created = p.Exp.Add(-sessionTTL)
+			// A pre-cap session, written under the old 30-day sliding TTL:
+			// its last renewal (exp - legacy TTL) is the earliest anchor we
+			// can prove, so the cap counts from there.
+			created = p.Exp.Add(-legacySessionTTL)
 		}
 		if hard := created.Add(sessionMaxLifetime); hard.Before(p.Exp) {
 			p.Exp = hard
+		}
+		// An expiry written under a longer idle TTL is pulled in to the
+		// current one, so the session still works but idles out on time.
+		if idle := now.Add(sessionTTL); idle.Before(p.Exp) {
+			p.Exp = idle
 		}
 		if len(k) != sha256.Size*2 || !now.Before(p.Exp) {
 			continue
