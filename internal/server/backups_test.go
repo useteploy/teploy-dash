@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"filippo.io/age"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -661,12 +662,47 @@ const (
 	testPrivateKey = "AGE-SECRET-KEY-1QYPVQQQDWK7W2VFJGJQQQQCJZS8S4N3NZQPQWPD5Z6Q9Z8PCQWQS3Y9Q7Z"
 )
 
+// Hybrid post-quantum is the default key type; classical must be named.
+func TestBackupKeyGenerate_DefaultsToHybrid(t *testing.T) {
+	for _, tc := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{}, "pq"},
+		{map[string]any{"type": "pq"}, "pq"},
+		{map[string]any{"type": "classical"}, "classical"},
+	} {
+		c := &backupCLI{status: statusesFromTestdata(t)}
+		c.keygen.public, c.keygen.private = testPublicKey, testPrivateKey
+		if tc.want == "pq" {
+			id, err := age.GenerateHybridIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.keygen.public, c.keygen.private = id.Recipient().String(), id.String()
+		}
+		s := newBackupsServer(t, c)
+		rec := postJSON(t, s, "/api/backups/recovery-key/generate", tc.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%v: code = %d body = %s", tc.body, rec.Code, rec.Body.String())
+		}
+		if n := c.countOf("backup", "keygen", "--type", tc.want); n != 1 {
+			t.Fatalf("%v: keygen --type %s calls = %d", tc.body, tc.want, n)
+		}
+	}
+	c := &backupCLI{status: statusesFromTestdata(t)}
+	s := newBackupsServer(t, c)
+	if rec := postJSON(t, s, "/api/backups/recovery-key/generate", map[string]any{"type": "rsa"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown type: code = %d", rec.Code)
+	}
+}
+
 func TestBackupKeyGenerate_ShownOnceNeverStored(t *testing.T) {
 	c := &backupCLI{status: statusesFromTestdata(t)}
 	c.keygen.public, c.keygen.private = testPublicKey, testPrivateKey
 	s := newBackupsServer(t, c)
 
-	rec := postJSON(t, s, "/api/backups/recovery-key/generate", map[string]any{})
+	rec := postJSON(t, s, "/api/backups/recovery-key/generate", map[string]any{"type": "classical"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d body = %s", rec.Code, rec.Body.String())
 	}

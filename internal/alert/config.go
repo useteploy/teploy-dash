@@ -2,9 +2,12 @@ package alert
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 )
 
 // Channel types (Alerts v2, plan P3.4). webhook and ship are MACHINE
@@ -332,4 +335,40 @@ func URLHint(raw string) string {
 // (Slack-compatible and Discord webhook URLs authorize whoever holds them).
 func URLIsCredential(typ string) bool {
 	return typ == TypeSlack || typ == TypeDiscord
+}
+
+// channelTokenPurpose binds a sealed channel token to this field (secretbox AAD).
+const channelTokenPurpose = "teploy-dash/notifications/channel.token"
+
+// SealSecrets returns a copy of c whose channel tokens are sealed for
+// storage (AES-256-GCM under the data dir's master key). c is not modified.
+func (c Config) SealSecrets() (Config, error) {
+	out := c
+	out.Channels = append([]Channel(nil), c.Channels...)
+	for i := range out.Channels {
+		tok, err := secretbox.Seal(channelTokenPurpose, out.Channels[i].Token)
+		if err != nil {
+			return Config{}, fmt.Errorf("sealing channel %s token: %w", out.Channels[i].ID, err)
+		}
+		out.Channels[i].Token = tok
+	}
+	return out, nil
+}
+
+// OpenSecrets decrypts stored channel tokens in place. A legacy plaintext
+// token passes through (the next save seals it). One that no longer opens
+// (the master key was replaced) is dropped with a log line: deliveries then
+// fail visibly until the token is entered again.
+func (c *Config) OpenSecrets() {
+	for i := range c.Channels {
+		if c.Channels[i].Token == "" {
+			continue
+		}
+		tok, err := secretbox.Open(channelTokenPurpose, c.Channels[i].Token)
+		if err != nil {
+			log.Printf("[alerts] channel %s: token unreadable (%v); enter it again", c.Channels[i].ID, err)
+			tok = ""
+		}
+		c.Channels[i].Token = tok
+	}
 }

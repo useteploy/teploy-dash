@@ -22,6 +22,7 @@ import (
 	"github.com/useteploy/teploy-dash/internal/monitor"
 	"github.com/useteploy/teploy-dash/internal/outbox"
 	"github.com/useteploy/teploy-dash/internal/restoretest"
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 	"github.com/useteploy/teploy-dash/internal/server"
 	"github.com/useteploy/teploy-dash/internal/store"
 )
@@ -171,6 +172,13 @@ func run() error {
 		return lockErr
 	}
 	defer release()
+
+	// Stored secrets (Observe/alert/push tokens) are sealed with a master key
+	// in the data directory, generated on first run. Without it Dash could
+	// neither read nor safely write them, so it refuses to start.
+	if err := secretbox.Init(*dataDir); err != nil {
+		return fmt.Errorf("secret key: %w", err)
+	}
 
 	// Initialize store (Nucleus if configured, JSONL fallback). The fallback is
 	// silent by default — a Nucleus outage otherwise degrades persistence,

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/useteploy/teploy-dash/internal/operation"
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 )
 
 const observeDoc = `{"product":"observe","version":"0.2.0","instance_id":"9f2c0c0e6b6d4f5a8e1d3b7a2c4f6e80","dashboard_url":"https://observe.example.org","ingest_url":"https://ingest.example.org","capabilities":["service_tokens","sites_external_ref","otlp_http"]}`
@@ -206,8 +207,15 @@ func TestObserveConnectFullFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the connection must persist: %v", err)
 	}
-	if strings.Contains(string(raw), "obs_svc_live_token_value") != true {
-		t.Fatal("the token must persist (it needs reuse) — only in this 0600 file")
+	if strings.Contains(string(raw), "obs_svc_live_token_value") || !strings.Contains(string(raw), secretbox.Prefix) {
+		t.Fatalf("the token must persist sealed (AES-256-GCM), never in plaintext: %s", raw)
+	}
+	var reread observeState
+	if err := reread.load(); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := reread.connection(); !ok || c.Token != "obs_svc_live_token_value" {
+		t.Fatal("the sealed token must open on reload")
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0600 {
 		t.Fatalf("observe.json mode = %v, want 0600", info.Mode().Perm())
@@ -498,5 +506,31 @@ func TestObserveTelemetryRotation(t *testing.T) {
 	}
 	if plan2["fingerprint"] == plan["fingerprint"] {
 		t.Fatal("the rotation plan must have its own fingerprint")
+	}
+}
+
+// A pre-encryption observe.json with a plaintext token still loads, and the
+// next write seals it.
+func TestObserveLegacyPlaintextTokenResealed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := observeFilePath()
+	os.MkdirAll(filepath.Dir(path), 0700)
+	os.WriteFile(path, []byte(`{"connection":{"base_url":"https://obs.example","instance_id":"x","token":"obs_svc_legacy_plain","token_fp":"abc"}}`), 0600)
+	var o observeState
+	if err := o.load(); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := o.connection(); !ok || c.Token != "obs_svc_legacy_plain" {
+		t.Fatal("legacy plaintext token must still be read")
+	}
+	o.mu.Lock()
+	err := o.saveLocked()
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "obs_svc_legacy_plain") || !strings.Contains(string(raw), secretbox.Prefix) {
+		t.Fatalf("rewrite must seal the token: %s", raw)
 	}
 }

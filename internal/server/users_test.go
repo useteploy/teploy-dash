@@ -812,3 +812,58 @@ func skipIfPermissionsNotEnforced(t *testing.T) {
 		t.Skip("file permissions are not enforced for this user (running as root / CAP_DAC_OVERRIDE): chmod-based write-failure injection cannot fail; run as a non-root user")
 	}
 }
+
+// A hash stored below the current cost still verifies, and the login rehashes
+// it at the current cost without bumping the session epoch.
+func TestAuthenticateRehashesLowCostHash(t *testing.T) {
+	old := bcryptCost
+	defer func() { bcryptCost = old }()
+	bcryptCost = bcrypt.MinCost
+	g := newTestGate(t)
+	if err := g.createUser("lowcost", "hunter2pw", RoleEditor); err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	bcryptCost = bcrypt.MinCost + 1
+
+	g.credMu.RLock()
+	before := *g.users["lowcost"]
+	g.credMu.RUnlock()
+	if c, _ := bcrypt.Cost([]byte(before.PasswordHash)); c != bcrypt.MinCost {
+		t.Fatalf("seed cost = %d", c)
+	}
+	u, ok := g.authenticate("lowcost", "hunter2pw")
+	if !ok || u.AuthEpoch != before.AuthEpoch {
+		t.Fatalf("authenticate = %+v, %v", u, ok)
+	}
+	g.credMu.RLock()
+	after := *g.users["lowcost"]
+	g.credMu.RUnlock()
+	if c, _ := bcrypt.Cost([]byte(after.PasswordHash)); c != bcryptCost {
+		t.Fatalf("rehashed cost = %d, want %d", c, bcryptCost)
+	}
+	if after.AuthEpoch != before.AuthEpoch {
+		t.Fatal("rehash must not revoke sessions")
+	}
+	// The upgrade is durable: a fresh gate reading the same file sees it.
+	g2 := newAuthGate("", "", g.usersFile)
+	g2.credMu.RLock()
+	reloaded := g2.users["lowcost"].PasswordHash
+	g2.credMu.RUnlock()
+	if reloaded != after.PasswordHash {
+		t.Fatal("rehashed hash was not persisted")
+	}
+	if _, ok := g2.authenticate("lowcost", "hunter2pw"); !ok {
+		t.Fatal("rehashed password no longer verifies")
+	}
+}
+
+func TestProductionBcryptCost(t *testing.T) {
+	// users_test.go's init lowers bcryptCost; the shipped default is pinned in source.
+	src, err := os.ReadFile("users.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "var bcryptCost = 12\n") {
+		t.Fatal("production bcrypt cost must be 12")
+	}
+}

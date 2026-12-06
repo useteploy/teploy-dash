@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 )
 
 // mustMonitor stores a minimal enabled monitor and returns it with the
@@ -455,5 +457,45 @@ func TestRestoreIncarnationRejectsABAAndRecreation(t *testing.T) {
 				t.Fatal("config-only edit retired active run")
 			}
 		})
+	}
+}
+
+// Push tokens are sealed at rest; a legacy plaintext file still reads and the
+// next save seals it.
+func TestFileStore_PushTokenSealedAtRest(t *testing.T) {
+	dir := t.TempDir()
+	st := NewFileStore(dir)
+	m := &Monitor{ID: "p1", Name: "push", Type: "push", PushToken: "aabbccddeeff00112233"}
+	if err := st.SaveMonitor(m); err != nil {
+		t.Fatal(err)
+	}
+	if m.PushToken != "aabbccddeeff00112233" {
+		t.Fatal("SaveMonitor must not seal the caller's copy")
+	}
+	path := filepath.Join(dir, "monitors", "p1.json")
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "aabbccddeeff00112233") || !strings.Contains(string(raw), secretbox.Prefix) {
+		t.Fatalf("push token not sealed at rest: %s", raw)
+	}
+	got, err := st.GetMonitor("p1")
+	if err != nil || got.PushToken != "aabbccddeeff00112233" {
+		t.Fatalf("GetMonitor = %+v, %v", got, err)
+	}
+	list, _ := st.ListMonitors()
+	if len(list) != 1 || list[0].PushToken != "aabbccddeeff00112233" {
+		t.Fatalf("ListMonitors = %+v", list)
+	}
+
+	os.WriteFile(path, []byte(`{"id":"p1","name":"push","type":"push","push_token":"legacyplaintoken"}`), 0644)
+	got, err = st.GetMonitor("p1")
+	if err != nil || got.PushToken != "legacyplaintoken" {
+		t.Fatalf("legacy GetMonitor = %+v, %v", got, err)
+	}
+	if err := st.SaveMonitor(got); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(path)
+	if strings.Contains(string(raw), "legacyplaintoken") {
+		t.Fatalf("legacy token not re-sealed on write: %s", raw)
 	}
 }

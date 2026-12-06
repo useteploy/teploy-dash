@@ -1,8 +1,12 @@
 package store
 
 import (
+	"fmt"
+	"log"
 	"regexp"
 	"time"
+
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 )
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -169,4 +173,37 @@ type Store interface {
 
 	// Lifecycle
 	Close() error
+}
+
+// pushTokenPurpose binds a sealed push token to this field (secretbox AAD).
+const pushTokenPurpose = "teploy-dash/store/monitor.push_token"
+
+// sealedForWrite returns a copy of m whose PushToken is sealed for storage
+// (AES-256-GCM under the data dir's master key). Both backends write this
+// copy, never m itself.
+func sealedForWrite(m *Monitor) (Monitor, error) {
+	cp := *m
+	tok, err := secretbox.Seal(pushTokenPurpose, m.PushToken)
+	if err != nil {
+		return Monitor{}, fmt.Errorf("sealing push token: %w", err)
+	}
+	cp.PushToken = tok
+	return cp, nil
+}
+
+// openAfterRead decrypts a stored PushToken in place. A legacy plaintext
+// token passes through (and is sealed by the next save). A token that no
+// longer opens (the master key was replaced) is dropped with a log line: the
+// push monitor then reads as down until an edit mints a fresh token, which
+// is louder and safer than refusing to load every monitor.
+func openAfterRead(m *Monitor) {
+	if m.PushToken == "" {
+		return
+	}
+	tok, err := secretbox.Open(pushTokenPurpose, m.PushToken)
+	if err != nil {
+		log.Printf("[store] monitor %s: push token unreadable (%v); edit the monitor to mint a new one", m.ID, err)
+		tok = ""
+	}
+	m.PushToken = tok
 }

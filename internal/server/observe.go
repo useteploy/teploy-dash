@@ -19,9 +19,9 @@ package server
 //     different Observe behind the same URL) refuses until reconnect.
 //
 // The token is a SECRET in the shape backupstorage/notifications taught:
-// stored in ~/.teploy/observe.json (0600, atomic write — the existing
-// secrets-file pattern for dash's own secrets; the age-encrypted store is
-// the deferred P2 item recorded in AUDIT_OPEN with it), never in an API
+// stored in ~/.teploy/observe.json (0600, atomic write, and the token itself
+// sealed with AES-256-GCM under the data dir's master key — internal/secretbox;
+// a legacy plaintext token is still read and sealed on the next write), never in an API
 // response, audit row or log line, and scrubbed from any error text before
 // it is stored or answered. The view carries only sha256(token)[:12].
 //
@@ -56,6 +56,7 @@ import (
 	"github.com/useteploy/teploy-dash/internal/durable"
 	"github.com/useteploy/teploy-dash/internal/monitor"
 	"github.com/useteploy/teploy-dash/internal/operation"
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 )
 
 const (
@@ -153,15 +154,38 @@ func (o *observeState) load() error {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return err
 	}
+	if c := rec.Connection; c != nil && c.Token != "" {
+		tok, err := secretbox.Open(observeTokenPurpose, c.Token)
+		if err != nil {
+			// The master key was replaced: the token is gone either way.
+			// Keep the connection visible so the owner can reconnect.
+			log.Printf("[observe] stored service token unreadable (%v); reconnect Observe", err)
+			tok = ""
+		}
+		c.Token = tok
+	}
 	o.rec = rec
 	return nil
 }
+
+// observeTokenPurpose binds the sealed service token to this field.
+const observeTokenPurpose = "teploy-dash/observe/connection.token"
 
 func (o *observeState) saveLocked() error {
 	if o.path == "" {
 		return nil
 	}
-	raw, err := json.MarshalIndent(o.rec, "", "  ")
+	rec := o.rec
+	if c := o.rec.Connection; c != nil {
+		sealed := *c
+		tok, err := secretbox.Seal(observeTokenPurpose, c.Token)
+		if err != nil {
+			return err
+		}
+		sealed.Token = tok
+		rec.Connection = &sealed
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
