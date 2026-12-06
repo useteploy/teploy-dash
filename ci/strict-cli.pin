@@ -2,6 +2,6 @@
 # strict_cli_rev must point to a strict-capable useteploy/teploy-cli commit
 # (TEPLOY_SSH_STRICT=1 / `teploy version --ssh-strict`). Publish or merge the
 # pinned teploy-cli revision before running Dash CI on GitHub.
-strict_cli_rev=3ce32094050b7ac13731051f852494a3a16db958
+strict_cli_rev=3698a72a60ae15a2e041aa77cd0b5ea8ff06b03f
 legacy_cli_version=v0.1.56
 legacy_cli_sha256_linux_amd64=7d3c514c7a42a7223479ff9aedbe7fe2eac202af9f108573ee3d77c2106e642c
