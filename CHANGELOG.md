@@ -4,6 +4,8 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-05
+
 ### Security
 
 - **Hybrid post-quantum recovery keys by default.** The recovery key UI puts
@@ -13,13 +15,22 @@ All notable changes to teploy-dash are recorded here.
   `type` now generates a hybrid key.
 - **bcrypt cost 12.** Lower-cost hashes still verify and are rehashed on the
   next sign-in without signing other sessions out.
-- **Absolute session lifetime.** A session ends 30 days after sign-in however
-  active it is; the idle-sliding renewal never extends past that.
+- **Session idle timeout 7 days, absolute lifetime 30 days.** A session unused
+  for 7 days expires; an active one keeps sliding but ends 30 days after
+  sign-in however active it is. Sessions saved by older versions (30-day
+  sliding) stay signed in after the upgrade, with their expiry pulled in to the
+  7-day window.
 - **Stored tokens encrypted at rest.** The Observe service token, ntfy channel
-  tokens and push monitor tokens are sealed with AES-256-GCM under a master key
+  tokens, webhook/ship signing secrets, SMTP passwords and push monitor tokens
+  are sealed with AES-256-GCM under a master key
   in `<data dir>/secret.key` (0600, generated on first run; back it up with the
   data directory). Values carry a key-id prefix (`tdenc1:<kid>:`). Plaintext
-  values from older versions are still read and are sealed on their next write.
+  values from older versions are still read and are sealed on their next write
+  (plaintext secrets in `notifications.json` are sealed at startup).
+
+### Changed
+
+- Bundled `teploy` CLI is v0.1.59 (hybrid post-quantum backup keygen default).
 
 ## [0.1.31] - 2026-12-02
 

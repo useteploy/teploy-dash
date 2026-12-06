@@ -233,7 +233,7 @@ func TestSessions_AbsoluteLifetimeCap(t *testing.T) {
 	}
 
 	// A pre-cap file (no created) anchors the cap at its last renewal
-	// (exp - TTL) and is clamped on load.
+	// (exp - legacy 30-day TTL) and is clamped on load.
 	legacy := g.newSession("alice", RoleAdmin)
 	g.sessMu.Lock()
 	ps := map[string]persistedSession{}
@@ -249,5 +249,85 @@ func TestSessions_AbsoluteLifetimeCap(t *testing.T) {
 	lsi, ok := reopened.lookupSession(legacy)
 	if !ok || lsi.created.IsZero() || lsi.exp.After(lsi.created.Add(sessionMaxLifetime)) {
 		t.Fatalf("legacy session = %+v, %v", lsi, ok)
+	}
+}
+
+func TestSessions_IdleTimeoutIsSevenDays(t *testing.T) {
+	if sessionTTL != 7*24*time.Hour {
+		t.Fatalf("sessionTTL = %v, want 7 days", sessionTTL)
+	}
+	if sessionMaxLifetime != 30*24*time.Hour {
+		t.Fatalf("sessionMaxLifetime = %v, want 30 days", sessionMaxLifetime)
+	}
+	dir := t.TempDir()
+	credFile := filepath.Join(dir, "auth.json")
+	g := newAuthGate("", "", credFile)
+	if err := g.createUser("alice", "password123", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	token := g.newSession("alice", RoleAdmin)
+	si, ok := g.lookupSession(token)
+	if !ok || si.exp.Sub(si.created) != sessionTTL {
+		t.Fatalf("new session exp-created = %v, want %v", si.exp.Sub(si.created), sessionTTL)
+	}
+	h := sessionsGateMux(g)
+
+	// Idle for longer than seven days: rejected even though well within
+	// the 30-day absolute cap.
+	setSessionCreated(g, token, time.Now().Add(-8*24*time.Hour))
+	setSessionExp(g, token, time.Now().Add(-24*time.Hour))
+	if w := doWithToken(h, token); w.Code != 401 {
+		t.Fatalf("session idle past 7 days: got %d, want 401", w.Code)
+	}
+
+	// Active sessions keep sliding in 7-day steps until the 30-day cap.
+	active := g.newSession("alice", RoleAdmin)
+	setSessionCreated(g, active, time.Now().Add(-20*24*time.Hour))
+	setSessionExp(g, active, time.Now().Add(time.Hour))
+	w := doWithToken(h, active)
+	if w.Code != 200 {
+		t.Fatalf("active session: got %d", w.Code)
+	}
+	asi, _ := g.lookupSession(active)
+	if d := time.Until(asi.exp); d < sessionTTL-time.Minute || d > sessionTTL {
+		t.Fatalf("renewed expiry in %v, want ~%v", d, sessionTTL)
+	}
+}
+
+// A session persisted by a release with the 30-day sliding TTL (no created,
+// exp up to 30 days out) still signs in after upgrade, with its expiry pulled
+// in to the 7-day idle window and its cap anchored at exp-30d.
+func TestSessions_LegacyThirtyDayExpiryMigrates(t *testing.T) {
+	dir := t.TempDir()
+	credFile := filepath.Join(dir, "auth.json")
+	g := newAuthGate("", "", credFile)
+	if err := g.createUser("alice", "password123", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	token := g.newSession("alice", RoleAdmin)
+	g.sessMu.Lock()
+	ps := map[string]persistedSession{}
+	legacyExp := time.Now().Add(29 * 24 * time.Hour)
+	for k, si := range g.sessions {
+		ps[k] = persistedSession{Sub: si.sub, User: si.user, Role: si.role, Exp: legacyExp, Epoch: si.epoch, Local: si.local}
+	}
+	g.sessMu.Unlock()
+	raw, _ := json.Marshal(sessionsFileFormat{Sessions: ps})
+	if err := os.WriteFile(filepath.Join(dir, "sessions.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newAuthGate("", "", credFile)
+	if w := doWithToken(sessionsGateMux(reopened), token); w.Code != 200 {
+		t.Fatalf("legacy session after upgrade: got %d, want 200", w.Code)
+	}
+	lsi, ok := reopened.lookupSession(token)
+	if !ok {
+		t.Fatal("legacy session dropped")
+	}
+	if d := time.Until(lsi.exp); d > sessionTTL {
+		t.Fatalf("legacy expiry in %v, want <= %v", d, sessionTTL)
+	}
+	if want := legacyExp.Add(-legacySessionTTL); !lsi.created.Equal(want) {
+		t.Fatalf("legacy created = %v, want %v", lsi.created, want)
 	}
 }

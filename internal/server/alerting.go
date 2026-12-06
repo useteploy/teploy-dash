@@ -284,8 +284,9 @@ func saveNotificationsConfig(cfg alert.Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	// Channel tokens are sealed at rest (AES-256-GCM, internal/secretbox);
-	// legacy plaintext ones are sealed here on their next write.
+	// Channel tokens, signing secrets and SMTP passwords are sealed at rest
+	// (AES-256-GCM, internal/secretbox); legacy plaintext ones are sealed
+	// here on their next write, or at startup by migrateNotificationsFile.
 	sealed, err := cfg.Migrate().SealSecrets()
 	if err != nil {
 		return err
@@ -300,7 +301,8 @@ func saveNotificationsConfig(cfg alert.Config) error {
 }
 
 // migrateNotificationsFile rewrites a legacy file in the channel format once,
-// so the stored shape matches what Dash reads.
+// so the stored shape matches what Dash reads, and seals any secret still
+// stored as plaintext by an older version.
 func migrateNotificationsFile() error {
 	notificationsMu.Lock()
 	defer notificationsMu.Unlock()
@@ -315,11 +317,17 @@ func migrateNotificationsFile() error {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
-	if !cfg.HasLegacy() {
+	legacy, plain := cfg.HasLegacy(), cfg.HasPlaintextSecrets()
+	if !legacy && !plain {
 		return nil
 	}
 	cfg.OpenSecrets() // saveNotificationsConfig seals; never seal twice
-	log.Printf("[alerts] migrating notifications.json to the channel list (ids webhook/email)")
+	if legacy {
+		log.Printf("[alerts] migrating notifications.json to the channel list (ids webhook/email)")
+	}
+	if plain {
+		log.Printf("[alerts] sealing plaintext secrets in notifications.json")
+	}
 	return saveNotificationsConfig(cfg)
 }
 

@@ -100,8 +100,12 @@ func TestLegacyNotificationsMigrate(t *testing.T) {
 	stored, _ := os.ReadFile(notificationsFilePath())
 	var cfg alert.Config
 	json.Unmarshal(stored, &cfg)
-	if cfg.HasLegacy() || len(cfg.Channels) != 2 || cfg.Channels[0].Secret != "sig" || cfg.Channels[1].SMTPPass != "p" {
+	if cfg.HasLegacy() || len(cfg.Channels) != 2 || !secretbox.IsSealed(cfg.Channels[0].Secret) || !secretbox.IsSealed(cfg.Channels[1].SMTPPass) {
 		t.Fatalf("migrated file = %s", stored)
+	}
+	cfg.OpenSecrets()
+	if cfg.Channels[0].Secret != "sig" || cfg.Channels[1].SMTPPass != "p" {
+		t.Fatalf("migrated secrets did not round-trip: %+v", cfg.Channels)
 	}
 	if fi, _ := os.Stat(notificationsFilePath()); fi.Mode().Perm() != 0600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
@@ -682,5 +686,63 @@ func TestNotificationsChannelTokenSealedAtRest(t *testing.T) {
 	again, err := loadNotificationsConfig()
 	if err != nil || again.Channels[0].Token != "tk_legacyplain" {
 		t.Fatalf("sealed reload = %+v, %v", again, err)
+	}
+}
+
+// Webhook/ship signing secrets and SMTP passwords are sealed at rest; a file
+// written by an older version with them in plaintext is resealed at startup
+// (migrateNotificationsFile) and still delivers with the same values.
+func TestNotificationsSecretsAndSMTPPassSealedAtRest(t *testing.T) {
+	alertServer(t)
+	writeNotifications(t, `{"channels":[`+
+		`{"id":"wh","type":"webhook","url":"https://hooks.example/a","secret":"whsec_plain"},`+
+		`{"id":"sh","type":"ship","url":"https://ship.example/intake","secret":"shipsec_plain"},`+
+		`{"id":"em","type":"email","smtp_host":"smtp.example","smtp_user":"u","smtp_pass":"smtppass_plain","email_to":"ops@example"}]}`)
+	cfg, err := loadNotificationsConfig()
+	if err != nil || cfg.Channels[0].Secret != "whsec_plain" || cfg.Channels[1].Secret != "shipsec_plain" || cfg.Channels[2].SMTPPass != "smtppass_plain" {
+		t.Fatalf("legacy plaintext load = %+v, %v", cfg, err)
+	}
+	if !cfg.HasPlaintextSecrets() {
+		t.Fatal("plaintext secrets not detected")
+	}
+	if err := migrateNotificationsFile(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(notificationsFilePath())
+	for _, plain := range []string{"whsec_plain", "shipsec_plain", "smtppass_plain"} {
+		if strings.Contains(string(raw), plain) {
+			t.Fatalf("%s stored in plaintext: %s", plain, raw)
+		}
+	}
+	var stored alert.Config
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.HasPlaintextSecrets() {
+		t.Fatalf("file still has plaintext secrets: %s", raw)
+	}
+	// A sealed value moved into another field does not open there.
+	swapped := stored
+	swapped.Channels = append([]alert.Channel(nil), stored.Channels...)
+	swapped.Channels[2].SMTPPass = stored.Channels[0].Secret
+	swapped.OpenSecrets()
+	if swapped.Channels[2].SMTPPass != "" {
+		t.Fatal("a signing secret opened as an SMTP password")
+	}
+	again, err := loadNotificationsConfig()
+	if err != nil || again.Channels[0].Secret != "whsec_plain" || again.Channels[1].Secret != "shipsec_plain" || again.Channels[2].SMTPPass != "smtppass_plain" {
+		t.Fatalf("sealed reload = %+v, %v", again, err)
+	}
+	if !again.Channels[1].Usable() {
+		t.Fatal("ship channel unusable after reload")
+	}
+	// Already sealed: startup migration leaves the file alone.
+	before, _ := os.ReadFile(notificationsFilePath())
+	if err := migrateNotificationsFile(); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(notificationsFilePath())
+	if string(before) != string(after) {
+		t.Fatal("sealed file rewritten on startup")
 	}
 }
