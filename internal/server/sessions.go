@@ -13,7 +13,8 @@ import (
 	"github.com/useteploy/teploy-dash/internal/durable"
 )
 
-// Sessions are 30-day idle-sliding and persisted beside users.json so a
+// Sessions are 30-day idle-sliding, capped at an absolute lifetime of
+// sessionMaxLifetime from sign-in however active they stay, and persisted beside users.json so a
 // restart or deploy does not sign anyone out. The file is keyed by SHA-256 of
 // the cookie token — a leaked sessions.json yields no usable cookies. Only
 // identity + epoch are stored: role and capabilities are rebuilt live from
@@ -25,7 +26,21 @@ const (
 	// is closer than sessionTTL-sessionRenewAfter, so an active session is
 	// rewritten (and its cookie re-set) at most about once a day.
 	sessionRenewAfter = 24 * time.Hour
+	// sessionMaxLifetime is the absolute ceiling: a session dies this long
+	// after it was issued even when the idle-sliding expiry keeps moving, so
+	// a stolen cookie cannot be kept alive forever by using it.
+	sessionMaxLifetime = 30 * 24 * time.Hour
 )
+
+// slidExpiry is the idle-sliding expiry from now, clamped to the session's
+// absolute deadline.
+func slidExpiry(created, now time.Time) time.Time {
+	exp := now.Add(sessionTTL)
+	if hard := created.Add(sessionMaxLifetime); hard.Before(exp) {
+		return hard
+	}
+	return exp
+}
 
 type persistedSession struct {
 	Sub   string    `json:"sub"`
@@ -34,6 +49,9 @@ type persistedSession struct {
 	Exp   time.Time `json:"exp"`
 	Epoch uint64    `json:"epoch"`
 	Local bool      `json:"local"`
+	// Created is when the session was issued (the absolute-lifetime anchor).
+	// Files written before it existed lack it; see loadSessions.
+	Created time.Time `json:"created,omitempty"`
 }
 
 type sessionsFileFormat struct {
@@ -68,10 +86,19 @@ func (g *authGate) loadSessions() {
 	g.sessMu.Lock()
 	defer g.sessMu.Unlock()
 	for k, p := range f.Sessions {
+		created := p.Created
+		if created.IsZero() {
+			// A pre-cap session: its last renewal (exp - TTL) is the
+			// earliest anchor we can prove, so the cap counts from there.
+			created = p.Exp.Add(-sessionTTL)
+		}
+		if hard := created.Add(sessionMaxLifetime); hard.Before(p.Exp) {
+			p.Exp = hard
+		}
 		if len(k) != sha256.Size*2 || !now.Before(p.Exp) {
 			continue
 		}
-		g.sessions[k] = &sessionInfo{sub: p.Sub, user: p.User, role: normalizeRole(p.Role), exp: p.Exp, epoch: p.Epoch, local: p.Local}
+		g.sessions[k] = &sessionInfo{sub: p.Sub, user: p.User, role: normalizeRole(p.Role), exp: p.Exp, created: created, epoch: p.Epoch, local: p.Local}
 	}
 }
 
@@ -88,7 +115,7 @@ func (g *authGate) saveSessionsLocked() {
 		if !now.Before(si.exp) {
 			continue
 		}
-		f.Sessions[k] = persistedSession{Sub: si.sub, User: si.user, Role: si.role, Exp: si.exp, Epoch: si.epoch, Local: si.local}
+		f.Sessions[k] = persistedSession{Sub: si.sub, User: si.user, Role: si.role, Exp: si.exp, Epoch: si.epoch, Local: si.local, Created: si.created}
 	}
 	data, err := json.Marshal(f)
 	if err != nil {
@@ -100,23 +127,28 @@ func (g *authGate) saveSessionsLocked() {
 	}
 }
 
-// renewSession slides a live session's expiry to now+sessionTTL when less than
-// sessionTTL-sessionRenewAfter remains, persisting the change. Reports whether
-// it renewed (the caller then re-sets the cookie). Call only after the
-// session has passed epoch revalidation.
-func (g *authGate) renewSession(token string) bool {
+// renewSession slides a live session's expiry to now+sessionTTL (never past
+// its absolute deadline, created+sessionMaxLifetime) when less than
+// sessionTTL-sessionRenewAfter remains, persisting the change. Reports the new
+// expiry and whether it renewed (the caller then re-sets the cookie). Call
+// only after the session has passed epoch revalidation.
+func (g *authGate) renewSession(token string) (time.Time, bool) {
 	key := hashSessionToken(token)
 	g.sessMu.Lock()
 	defer g.sessMu.Unlock()
 	si, ok := g.sessions[key]
 	if !ok {
-		return false
+		return time.Time{}, false
 	}
 	now := time.Now()
 	if !now.Before(si.exp) || si.exp.Sub(now) >= sessionTTL-sessionRenewAfter {
-		return false
+		return time.Time{}, false
 	}
-	si.exp = now.Add(sessionTTL)
+	exp := slidExpiry(si.created, now)
+	if !exp.After(si.exp) {
+		return time.Time{}, false // already at the absolute deadline
+	}
+	si.exp = exp
 	g.saveSessionsLocked()
-	return true
+	return exp, true
 }

@@ -2049,6 +2049,10 @@
             Nothing will tell you if a backup fails until you add an alert.
             <button class="btn btn-sm" @click="setTab('setup'); openSetupAt('alerts')">Add an alert</button>
           </p>
+          <p class="setup-note" x-show="recoveryIsClassical()">
+            Your recovery key is classical, which is not quantum-resistant.
+            <button class="btn btn-sm" @click="openRecoveryRotation()">Rotate to a hybrid key</button>
+          </p>
           <p class="setup-note" x-show="view.setup.turned_on && !view.setup.proof && !recovery.drill_passed_at">
             You have not yet proved your recovery key opens your backups.
             <button class="btn btn-sm" @click="setTab('setup'); openSetupAt('prove')">Prove it</button>
@@ -2243,6 +2247,7 @@
                   <template x-if="recovery.public_key">
                     <div>
                       <p>You already have a recovery key.</p>
+                      <p class="setup-warn" x-show="recoveryIsClassical()">It is a classical key, which is not quantum-resistant. Rotate to a hybrid post-quantum key under Advanced, Recovery key, once this setup is done.</p>
                       <button class="btn btn-primary" @click="afterRecovery()">Next</button>
                     </div>
                   </template>
@@ -2250,10 +2255,14 @@
                     <div>
                       <p>This key opens your backups if a server is lost. Your browser makes it, and Dash never sees it. If you lose the file, nobody can read those backups.</p>
                       <div class="header-actions" x-show="!recoveryGen">
-                        <button class="btn" :disabled="setupBusy" @click="generateRecovery('classical')">Make a classical key</button>
-                        <button class="btn" :disabled="setupBusy" @click="generateRecovery('pq')">Make a hybrid key</button>
+                        <button class="btn btn-primary" :disabled="setupBusy" @click="generateRecovery('pq')">Make a hybrid post-quantum key</button>
                       </div>
-                      <p x-show="!recoveryGen">Hybrid backups require hybrid-capable age on every server you enable.</p>
+                      <p x-show="!recoveryGen">A hybrid key (ML-KEM-768 + X25519) stays safe even against a future quantum computer. It needs hybrid-capable age on every server you enable.</p>
+                      <details class="recovery-classical" x-show="!recoveryGen">
+                        <summary>Advanced</summary>
+                        <p class="setup-warn">A classical key (X25519 only) is not quantum-resistant: backups encrypted to it today could be opened later by anyone who keeps a copy and gets a large quantum computer. Use it only when a server's age cannot do hybrid, and rotate to a hybrid key when it can.</p>
+                        <button class="btn btn-sm" :disabled="setupBusy" @click="generateRecovery('classical')">Make a classical key anyway</button>
+                      </details>
                       <p class="setup-error" x-show="!recoveryGen && recoveryError" x-text="recoveryError"></p>
                       <template x-if="recoveryGen">
                         <div>
@@ -2436,7 +2445,7 @@
       <template x-if="!loading && view && view.cli_supported && tab !== 'restore-tests'">
         <div>
           <!-- Storage + recovery + policy: every manual control, as it always was. -->
-          <details class="setup-advanced" :open="!setupSupported()" x-show="tab === 'setup'">
+          <details class="setup-advanced" :open="!setupSupported() || recoveryRotateOpen" x-show="tab === 'setup'">
           <summary>Advanced <span class="text-muted" style="font-weight: 400;">— storage, recovery key and the backup policy, set by hand</span></summary>
           <div style="display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));margin-bottom:1rem">
             <div class="card">
@@ -2512,23 +2521,29 @@
               </template>
             </div>
 
-            <div class="card">
+            <div class="card" id="recovery-key-card">
               <div style="display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;margin-bottom:.5rem">
                 <h2>Recovery key</h2>
                 <span class="card-meta" x-text="recovery.public_key
-                  ? (recovery.drill_passed_at ? 'drill passed' : 'drill pending')
-                  : 'none yet — backups are unencrypted'"></span>
+                  ? (recoveryIsClassical() ? 'classical' : 'hybrid') + ' · ' + (recovery.drill_passed_at ? 'drill passed' : 'drill pending')
+                  : 'none yet — backups are stored unencrypted'"></span>
               </div>
 
               <template x-if="!keygen && (!recovery.public_key || !recovery.public_key.startsWith('age1pq1'))">
                 <div>
-                  <p class="text-muted">Backups are encrypted to the owner recovery key and each server's own identity. The private key is shown once, stored nowhere by Dash, and is the only way back when a server is lost.</p>
+                  <p class="text-muted">Once a recovery key is set, every backup is encrypted to it and to each server's own identity. Until then backups are stored unencrypted. The private key is shown once, stored nowhere by Dash, and is the only way back when a server is lost.</p>
+                  <p class="setup-warn" x-show="recoveryIsClassical()">Your recovery key is classical (X25519 only), which is not quantum-resistant. Rotate to a hybrid post-quantum key: new backups are then encrypted to it.</p>
                   <div class="form-row">
                     <label>Dash password (re-authentication)<input type="password" x-model="reauthPassword" autocomplete="current-password"></label>
                   </div>
-                  <button class="btn" x-show="!recovery.public_key" @click="generateKey('classical')" :disabled="keygenBusy">Generate a classical key</button>
-                  <button class="btn" @click="generateKey('pq')" :disabled="keygenBusy">Generate a hybrid key</button>
-                  <p class="text-muted" x-show="recovery.public_key">Keep your previous recovery key for older backups. Hybrid writes require hybrid-capable age on each host.</p>
+                  <button class="btn btn-primary" @click="generateKey('pq')" :disabled="keygenBusy" x-text="recovery.public_key ? 'Rotate to a hybrid post-quantum key' : 'Generate a hybrid post-quantum key'"></button>
+                  <p class="text-muted">Hybrid keys (ML-KEM-768 + X25519) need hybrid-capable age on each host.</p>
+                  <p class="text-muted" x-show="recovery.public_key">Keep your previous recovery key for older backups.</p>
+                  <details class="recovery-classical" x-show="!recovery.public_key">
+                    <summary>Advanced</summary>
+                    <p class="setup-warn">A classical key (X25519 only) is not quantum-resistant: backups encrypted to it today could be opened later by anyone who keeps a copy and gets a large quantum computer. Use it only when a server's age cannot do hybrid, and rotate to a hybrid key when it can.</p>
+                    <button class="btn btn-sm" @click="generateKey('classical')" :disabled="keygenBusy">Generate a classical key anyway</button>
+                  </details>
                 </div>
               </template>
 

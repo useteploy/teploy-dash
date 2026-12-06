@@ -18,6 +18,7 @@ import (
 	"github.com/useteploy/teploy-dash/internal/monitor"
 	"github.com/useteploy/teploy-dash/internal/operation"
 	"github.com/useteploy/teploy-dash/internal/remote"
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 	"github.com/useteploy/teploy-dash/internal/store"
 )
 
@@ -656,5 +657,30 @@ func TestMaintenanceHoldCapped(t *testing.T) {
 	}
 	if held, _ := s.alertHold(rule, now.Add(maintenanceHoldCap+alertHoldGrace+time.Minute)); held {
 		t.Fatal("maintenance held past its cap")
+	}
+}
+
+// ntfy channel tokens are sealed at rest; a legacy plaintext one still reads
+// and is sealed on the next write.
+func TestNotificationsChannelTokenSealedAtRest(t *testing.T) {
+	alertServer(t)
+	writeNotifications(t, `{"channels":[{"id":"n1","type":"ntfy","url":"https://ntfy.example/topic","token":"tk_legacyplain"}]}`)
+	cfg, err := loadNotificationsConfig()
+	if err != nil || len(cfg.Channels) != 1 || cfg.Channels[0].Token != "tk_legacyplain" {
+		t.Fatalf("legacy load = %+v, %v", cfg, err)
+	}
+	if err := saveNotificationsConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Channels[0].Token != "tk_legacyplain" {
+		t.Fatal("save must not modify the caller's config")
+	}
+	raw, _ := os.ReadFile(notificationsFilePath())
+	if strings.Contains(string(raw), "tk_legacyplain") || !strings.Contains(string(raw), secretbox.Prefix) {
+		t.Fatalf("token not sealed at rest: %s", raw)
+	}
+	again, err := loadNotificationsConfig()
+	if err != nil || again.Channels[0].Token != "tk_legacyplain" {
+		t.Fatalf("sealed reload = %+v, %v", again, err)
 	}
 }

@@ -193,10 +193,15 @@ func (s *Server) handleBackupKeyGenerate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	args := []string{"backup", "keygen", "--json"}
+	// Hybrid post-quantum is the default; classical must be asked for by name.
+	if body.Type == "" {
+		body.Type = "pq"
+	}
 	switch body.Type {
-	case "", "classical":
 	case "pq":
 		args = append(args, "--type", "pq")
+	case "classical":
+		args = append(args, "--type", "classical")
 	default:
 		writeError(w, "Choose a classical or hybrid recovery key.")
 		return

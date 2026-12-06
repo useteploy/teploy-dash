@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/useteploy/teploy-dash/internal/secretbox"
 )
 
 // nucleusTimeout bounds each Nucleus query so a wedged/slow DB can't block a
@@ -174,6 +176,7 @@ func (s *NucleusStore) ListMonitors() ([]Monitor, error) {
 			continue
 		}
 		applyPolicyColumns(&m, failAfter, recoverAfter, repeatMs, graceMs)
+		openAfterRead(&m)
 
 		m.Interval = time.Duration(intervalMs) * time.Millisecond
 		m.Timeout = time.Duration(timeoutMs) * time.Millisecond
@@ -205,6 +208,7 @@ func (s *NucleusStore) GetMonitor(id string) (*Monitor, error) {
 		return nil, err
 	}
 	applyPolicyColumns(&m, failAfter, recoverAfter, repeatMs, graceMs)
+	openAfterRead(&m)
 
 	m.Interval = time.Duration(intervalMs) * time.Millisecond
 	m.Timeout = time.Duration(timeoutMs) * time.Millisecond
@@ -218,11 +222,16 @@ func (s *NucleusStore) SaveMonitor(m *Monitor) error {
 	ctx, cancel := context.WithTimeout(context.Background(), nucleusTimeout)
 	defer cancel()
 
+	sealedToken, err := secretbox.Seal(pushTokenPurpose, m.PushToken)
+	if err != nil {
+		return fmt.Errorf("sealing push token: %w", err)
+	}
+
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 
 	var current uint64
-	err := s.pool.QueryRow(ctx,
+	err = s.pool.QueryRow(ctx,
 		"SELECT incarnation FROM monitors WHERE id = $1", m.ID).Scan(&current)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -251,7 +260,7 @@ func (s *NucleusStore) SaveMonitor(m *Monitor) error {
 		m.Interval.Milliseconds(), m.Timeout.Milliseconds(),
 		m.Enabled, m.ExpectedStatus, m.Method, m.AllowInternal, m.Incarnation,
 		m.Reachable, m.App,
-		m.Server, int64(m.FailAfter), int64(m.RecoverAfter), m.RepeatEvery.Milliseconds(), m.Grace.Milliseconds(), m.PushToken,
+		m.Server, int64(m.FailAfter), int64(m.RecoverAfter), m.RepeatEvery.Milliseconds(), m.Grace.Milliseconds(), sealedToken,
 	)
 	return err
 }

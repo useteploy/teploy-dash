@@ -105,10 +105,11 @@ teploy-dash
 
 Open `http://localhost:3456`. On first launch you'll be taken to a setup page
 to create your username and password. Credentials are stored as bcrypt hashes
+(cost 12; older lower-cost hashes are upgraded on the next sign-in)
 in `/var/teploy-dash/users.json` (a legacy single-user `auth.json` from older
 versions is migrated into it automatically on first load).
-Sign-in sessions last 30 days from last use (renewed at most once a day) and
-are kept in `sessions.json` beside it — stored as SHA-256 hashes of the cookie,
+Sign-in sessions last 30 days from last use (renewed at most once a day),
+never more than 30 days from sign-in, and are kept in `sessions.json` beside it — stored as SHA-256 hashes of the cookie,
 never the cookie itself — so restarts and redeploys don't sign anyone out.
 
 You can also pre-set a password via environment variable (useful for Docker or
@@ -457,7 +458,8 @@ Observe is the one sibling with a deep connect flow (the Observe side:
    enforces the confirmed id, then verifies the token with a harmless
    authenticated read.
 3. The token is stored in `~/.teploy/observe.json` (0600, atomic — the same
-   secrets-file pattern as `notifications.json`); the UI ever shows only a
+   secrets-file pattern as `notifications.json`), encrypted with AES-256-GCM
+   under the master key in `<data dir>/secret.key`; the UI ever shows only a
    fingerprint, and errors are scrubbed of the token before they are stored or
    answered. Disconnect forgets it and tells you to revoke it in Observe.
 

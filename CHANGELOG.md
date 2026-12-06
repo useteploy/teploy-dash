@@ -4,6 +4,23 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Security
+
+- **Hybrid post-quantum recovery keys by default.** The recovery key UI puts
+  the hybrid (ML-KEM-768 + X25519) key first; a classical key sits under
+  Advanced with a warning, and an existing classical key gets a "rotate to a
+  hybrid key" nudge. `POST /api/backups/recovery-key/generate` without a
+  `type` now generates a hybrid key.
+- **bcrypt cost 12.** Lower-cost hashes still verify and are rehashed on the
+  next sign-in without signing other sessions out.
+- **Absolute session lifetime.** A session ends 30 days after sign-in however
+  active it is; the idle-sliding renewal never extends past that.
+- **Stored tokens encrypted at rest.** The Observe service token, ntfy channel
+  tokens and push monitor tokens are sealed with AES-256-GCM under a master key
+  in `<data dir>/secret.key` (0600, generated on first run; back it up with the
+  data directory). Values carry a key-id prefix (`tdenc1:<kid>:`). Plaintext
+  values from older versions are still read and are sealed on their next write.
+
 ## [0.1.31] - 2026-12-02
 
 ### Fixed

@@ -806,6 +806,7 @@ type sessionInfo struct {
 	user     string
 	role     string
 	exp      time.Time
+	created  time.Time // issue time: exp never passes created+sessionMaxLifetime
 	epoch    uint64
 	local    bool
 	caps     caps.Set
@@ -959,7 +960,7 @@ func (g *authGate) newSessionFor(sub, user, role string, epoch uint64, local boo
 			delete(g.sessions, k)
 		}
 	}
-	g.sessions[hashSessionToken(token)] = &sessionInfo{sub: sub, user: user, role: normalizeRole(role), exp: now.Add(sessionTTL), epoch: epoch, local: local}
+	g.sessions[hashSessionToken(token)] = &sessionInfo{sub: sub, user: user, role: normalizeRole(role), exp: slidExpiry(now, now), created: now, epoch: epoch, local: local}
 	g.saveSessionsLocked()
 	return token
 }
@@ -976,7 +977,8 @@ func (g *authGate) lookupSession(token string) (*sessionInfo, bool) {
 	if !ok {
 		return nil, false
 	}
-	if time.Now().After(si.exp) {
+	now := time.Now()
+	if now.After(si.exp) || (!si.created.IsZero() && now.After(si.created.Add(sessionMaxLifetime))) {
 		delete(g.sessions, key)
 		return nil, false
 	}
@@ -1163,8 +1165,8 @@ func (g *authGate) wrap(next http.Handler) http.Handler {
 				session = live
 				// Idle-sliding expiry: only a session that just passed epoch
 				// revalidation is renewed, at most about once a day.
-				if g.renewSession(cookie.Value) {
-					g.setSessionCookie(w, r, cookie.Value)
+				if exp, ok := g.renewSession(cookie.Value); ok {
+					g.setSessionCookieUntil(w, r, cookie.Value, exp)
 				}
 			}
 		}
@@ -1393,15 +1395,21 @@ func (g *authGate) handleChangePassword(w http.ResponseWriter, r *http.Request) 
 }
 
 func (g *authGate) issueSessionCookie(w http.ResponseWriter, r *http.Request, sub, user, role string, epoch uint64, local bool) {
-	g.setSessionCookie(w, r, g.newSessionFor(sub, user, role, epoch, local))
+	g.setSessionCookieUntil(w, r, g.newSessionFor(sub, user, role, epoch, local), slidExpiry(time.Now(), time.Now()))
 }
 
-func (g *authGate) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+// setSessionCookieUntil sets the session cookie to expire at exp (the
+// server-side expiry, which already honors the absolute lifetime).
+func (g *authGate) setSessionCookieUntil(w http.ResponseWriter, r *http.Request, token string, exp time.Time) {
+	maxAge := int(time.Until(exp).Seconds())
+	if maxAge < 1 {
+		maxAge = 1
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   int(sessionTTL.Seconds()),
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   g.secureCookie(r),
 		SameSite: http.SameSiteLaxMode,

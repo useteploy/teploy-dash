@@ -106,7 +106,7 @@ func TestSessions_SlidingRenewal(t *testing.T) {
 		t.Fatalf("aged session: got %d", w.Code)
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Value != token || cookies[0].MaxAge != int(sessionTTL.Seconds()) {
+	if len(cookies) != 1 || cookies[0].Value != token || cookies[0].MaxAge < int(sessionTTL.Seconds())-5 || cookies[0].MaxAge > int(sessionTTL.Seconds()) {
 		t.Fatalf("renewal cookie = %+v, want same token with 30d Max-Age", cookies)
 	}
 	si, _ := g.lookupSession(token)
@@ -185,5 +185,69 @@ func TestSessions_RevokedEpochRejectedAfterRestart(t *testing.T) {
 	}
 	if len(w.Result().Cookies()) != 0 {
 		t.Fatal("revoked session had its cookie renewed")
+	}
+}
+
+func setSessionCreated(g *authGate, token string, created time.Time) {
+	g.sessMu.Lock()
+	g.sessions[hashSessionToken(token)].created = created
+	g.saveSessionsLocked()
+	g.sessMu.Unlock()
+}
+
+// The idle-sliding renewal never carries a session past created+30d, and a
+// session past that absolute deadline is rejected however recently it was used.
+func TestSessions_AbsoluteLifetimeCap(t *testing.T) {
+	dir := t.TempDir()
+	credFile := filepath.Join(dir, "auth.json")
+	g := newAuthGate("", "", credFile)
+	if err := g.createUser("alice", "password123", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	token := g.newSession("alice", RoleAdmin)
+	h := sessionsGateMux(g)
+
+	// Issued 29 days ago, expiring within the hour: renewal is clamped to
+	// the absolute deadline (about one more day), not a fresh 30 days.
+	created := time.Now().Add(-29 * 24 * time.Hour)
+	setSessionCreated(g, token, created)
+	setSessionExp(g, token, time.Now().Add(time.Hour))
+	w := doWithToken(h, token)
+	if w.Code != 200 {
+		t.Fatalf("capped renewal: got %d", w.Code)
+	}
+	si, _ := g.lookupSession(token)
+	if hard := created.Add(sessionMaxLifetime); !si.exp.Equal(hard) {
+		t.Fatalf("exp = %v, want clamped to %v", si.exp, hard)
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].MaxAge > int((25*time.Hour).Seconds()) {
+		t.Fatalf("renewal cookie = %+v, want Max-Age clamped to the deadline", cookies)
+	}
+
+	// Past the absolute deadline: rejected even with a sliding expiry left.
+	setSessionCreated(g, token, time.Now().Add(-sessionMaxLifetime-time.Minute))
+	setSessionExp(g, token, time.Now().Add(sessionTTL))
+	if w := doWithToken(h, token); w.Code != 401 {
+		t.Fatalf("session past absolute lifetime: got %d, want 401", w.Code)
+	}
+
+	// A pre-cap file (no created) anchors the cap at its last renewal
+	// (exp - TTL) and is clamped on load.
+	legacy := g.newSession("alice", RoleAdmin)
+	g.sessMu.Lock()
+	ps := map[string]persistedSession{}
+	for k, si := range g.sessions {
+		ps[k] = persistedSession{Sub: si.sub, User: si.user, Role: si.role, Exp: si.exp, Epoch: si.epoch, Local: si.local}
+	}
+	g.sessMu.Unlock()
+	raw, _ := json.Marshal(sessionsFileFormat{Sessions: ps})
+	if err := os.WriteFile(filepath.Join(dir, "sessions.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newAuthGate("", "", credFile)
+	lsi, ok := reopened.lookupSession(legacy)
+	if !ok || lsi.created.IsZero() || lsi.exp.After(lsi.created.Add(sessionMaxLifetime)) {
+		t.Fatalf("legacy session = %+v, %v", lsi, ok)
 	}
 }

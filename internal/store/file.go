@@ -103,6 +103,7 @@ func (s *FileStore) ListMonitors() ([]Monitor, error) {
 			log.Printf("[store] skipping undecodable monitor entry %s: %v", e.Name(), err)
 			continue
 		} else {
+			openAfterRead(&m)
 			monitors = append(monitors, m)
 		}
 	}
@@ -124,6 +125,7 @@ func (s *FileStore) GetMonitor(id string) (*Monitor, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, err
 	}
+	openAfterRead(&m)
 	return &m, nil
 }
 
@@ -147,10 +149,15 @@ func (s *FileStore) SaveMonitor(m *Monitor) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	sealed, err := sealedForWrite(m)
+	if err != nil {
+		return err
+	}
 	m.Incarnation = next
 	s.incarnationClock = next
+	sealed.Incarnation = next
 
-	data, err := json.MarshalIndent(m, "", "  ")
+	data, err := json.MarshalIndent(sealed, "", "  ")
 	if err != nil {
 		return err
 	}

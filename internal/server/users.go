@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -63,8 +66,30 @@ const maxPasswordBytes = 72
 const dummyBcryptHash = "$2a$10$N9qo8uLOickgx2ZMRZoMye1J7.6FkVqI3rR0pQ1bQ8XfQ9qK0e2C"
 
 // bcryptCost is the work factor for stored password hashes. It's a var only so
-// tests can lower it — production always uses bcrypt.DefaultCost.
-var bcryptCost = bcrypt.DefaultCost
+// tests can lower it. Hashes stored at a lower cost still verify and are
+// rehashed at this cost on the next successful login (see authenticate).
+var bcryptCost = 12
+
+// missHash is a bcrypt hash at the current bcryptCost, compared against on an
+// unknown-username login so the miss costs the same CPU as a hit. Computed
+// lazily because tests lower bcryptCost in init.
+var (
+	missHashOnce sync.Once
+	missHash     []byte
+)
+
+func timingMissHash() []byte {
+	missHashOnce.Do(func() {
+		var seed [16]byte
+		_, _ = rand.Read(seed[:])
+		h, err := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(seed[:])), bcryptCost)
+		if err != nil {
+			h = []byte(dummyBcryptHash)
+		}
+		missHash = h
+	})
+	return missHash
+}
 
 // normalizeRole returns a known role, defaulting anything unrecognized to
 // viewer (fail-safe: an unknown role gets the least privilege, never more).
@@ -503,14 +528,43 @@ func (g *authGate) authenticate(username, password string) (*dashUser, bool) {
 
 	if u != nil {
 		if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil {
+			if cost, err := bcrypt.Cost([]byte(u.PasswordHash)); err == nil && cost < bcryptCost {
+				g.rehashPassword(u.Username, u.PasswordHash, password)
+			}
 			return &dashUser{Username: u.Username, Role: normalizeRole(u.Role), AuthEpoch: u.AuthEpoch}, true
 		}
 		return nil, false
 	}
 
 	// Spend equal CPU on a miss to hide whether the username exists.
-	bcrypt.CompareHashAndPassword([]byte(dummyBcryptHash), []byte(password))
+	bcrypt.CompareHashAndPassword(timingMissHash(), []byte(password))
 	return nil, false
+}
+
+// rehashPassword upgrades a verified password's stored hash to the current
+// bcryptCost. It is compare-and-swap on the old hash (a concurrent password
+// change wins) and leaves AuthEpoch alone: the credential is the same, so no
+// session is revoked. A failure only logs; the old hash keeps working and the
+// next login retries.
+func (g *authGate) rehashPassword(username, oldHash, password string) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		log.Printf("auth: rehash for %q failed: %v", username, err)
+		return
+	}
+	g.credMu.Lock()
+	defer g.credMu.Unlock()
+	u := g.users[username]
+	if u == nil || u.PasswordHash != oldHash {
+		return
+	}
+	candidate := cloneUsersLocked(g.users)
+	candidate[username].PasswordHash = string(hash)
+	if err := saveUsersFile(g.usersFile, candidate, g.oidcPrincipals, g.epochCounter); err != nil {
+		log.Printf("auth: saving rehashed password for %q failed: %v", username, err)
+		return
+	}
+	g.users = candidate
 }
 
 // createUser adds a new account. Fails if the username already exists.

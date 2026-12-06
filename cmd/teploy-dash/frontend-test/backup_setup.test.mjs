@@ -48,7 +48,7 @@ test('the page offers the flow only on a CLI that supports it, and keeps the man
   assert.equal(p.setupSupported(), true);
   const html = h.readHTML();
   assert.ok(html.includes('<summary>Advanced</summary>'));
-  assert.ok(html.includes(`:open="!setupSupported()"`), 'an older CLI still gets its manual form open');
+  assert.ok(html.includes(`:open="!setupSupported() || recoveryRotateOpen"`), 'an older CLI still gets its manual form open');
   assert.ok(html.includes('@submit.prevent="connectStorage()"'), 'the manual storage form is still there');
   assert.ok(html.includes('@submit.prevent="applyPolicy()"'), 'the manual policy form is still there');
   p.destroy();

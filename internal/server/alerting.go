@@ -275,6 +275,7 @@ func loadNotificationsConfig() (alert.Config, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return alert.Config{}, fmt.Errorf("decode notifications config: %w", err)
 	}
+	cfg.OpenSecrets()
 	return cfg.Migrate(), nil
 }
 
@@ -283,7 +284,13 @@ func saveNotificationsConfig(cfg alert.Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(cfg.Migrate(), "", "  ")
+	// Channel tokens are sealed at rest (AES-256-GCM, internal/secretbox);
+	// legacy plaintext ones are sealed here on their next write.
+	sealed, err := cfg.Migrate().SealSecrets()
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(sealed, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -311,6 +318,7 @@ func migrateNotificationsFile() error {
 	if !cfg.HasLegacy() {
 		return nil
 	}
+	cfg.OpenSecrets() // saveNotificationsConfig seals; never seal twice
 	log.Printf("[alerts] migrating notifications.json to the channel list (ids webhook/email)")
 	return saveNotificationsConfig(cfg)
 }

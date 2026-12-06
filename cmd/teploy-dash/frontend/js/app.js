@@ -4182,6 +4182,19 @@ document.addEventListener('alpine:init', () => {
       retireConfirm: '',
 
       setupSupported() { return !!(this.view && this.view.setup && this.view.setup.supported); },
+      // A classical (X25519-only) owner key is not quantum-resistant; the page
+      // nudges a rotation to a hybrid (age1pq1…) key.
+      recoveryIsClassical() {
+        const key = this.recovery && this.recovery.public_key;
+        return !!key && !key.startsWith('age1pq1');
+      },
+      openRecoveryRotation() {
+        this.recoveryRotateOpen = true;
+        if (typeof this.setTab === 'function') this.setTab('setup');
+        if (typeof this.$nextTick === 'function') {
+          this.$nextTick(() => document.getElementById('recovery-key-card')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+        }
+      },
       hasHandwritten() { return !!(this.view && this.view.handwritten && this.view.handwritten.length); },
 
       setupStateLabel(state) { return backupSetupStateLabel(state); },
@@ -4426,7 +4439,7 @@ document.addEventListener('alpine:init', () => {
           '',
         ].join('\n');
       },
-      async generateRecovery(type = "classical") {
+      async generateRecovery(type = 'pq') {
         this.setupBusy = true;
         this.recoveryError = '';
         try {
@@ -4694,6 +4707,7 @@ document.addEventListener('alpine:init', () => {
     reauthPassword: '',
     keygenBusy: false,
     keygen: null,          // {public_key, private_key, file_text, file_name} shown ONCE
+    recoveryRotateOpen: false,
     keyConfirmedBusy: false,
     drillOutput: '',
     drillBusy: false,
@@ -4832,7 +4846,7 @@ document.addEventListener('alpine:init', () => {
       this.storageBusy = false;
     },
 
-    async generateKey(type = 'classical') {
+    async generateKey(type = 'pq') {
       this.keygenBusy = true;
       try {
         this.keygen = await api.post('/api/backups/recovery-key/generate', { password: this.reauthPassword, type });
