@@ -27,6 +27,16 @@ import (
 // every fleet timeout took 20 minutes when it had given up after one.
 const cliTimeout = 20 * time.Minute
 
+// verifyTimeout bounds `accessory verify-backup`: a full restore of a
+// multi-GB database (omni_v2) takes longer than cliTimeout, and killing the
+// CLI mid-restore used to strand decrypted dumps in /var/tmp. The CLI gets
+// its own --deadline (verifyCLIDeadline) well inside this ceiling so it
+// times out and cleans up itself before Dash would have to kill it.
+const (
+	verifyTimeout     = 3 * time.Hour
+	verifyCLIDeadline = 150 * time.Minute
+)
+
 // InstallURL is where the teploy CLI's install instructions live (the CLI
 // README's Install section).
 const InstallURL = "https://github.com/useteploy/teploy-cli#install"
@@ -337,8 +347,14 @@ func (b *limitedCapture) Write(p []byte) (int, error) {
 // context, process-group termination, WaitDelay, bounded capture, and no
 // argv in returned errors (A11).
 func runBounded(ctx context.Context, stdin string, args ...string) (*Result, error) {
+	return runBoundedTimeout(ctx, cliTimeout, stdin, args...)
+}
+
+// runBoundedTimeout is runBounded with an explicit ceiling, for the few
+// commands (restore verification) that legitimately outlive cliTimeout.
+func runBoundedTimeout(ctx context.Context, timeout time.Duration, stdin string, args ...string) (*Result, error) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, cliTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd, err := strictCommand(ctx, args)
@@ -688,9 +704,10 @@ func AccessoryVerifyBackup(server, user, app, accessory string) (*Result, error)
 // AccessoryVerifyBackupContext uses the runner lifetime, independent of a
 // browser request, so shutdown can cancel the subprocess before closing stores.
 func AccessoryVerifyBackupContext(ctx context.Context, server, user, app, accessory string) (*Result, error) {
-	args := []string{"accessory", "verify-backup", accessory, "--app", app, "--host", server, "--json"}
+	args := []string{"accessory", "verify-backup", accessory, "--app", app, "--host", server, "--json",
+		"--deadline", verifyCLIDeadline.String()}
 	args = append(args, userArgs(user)...)
-	return RunContext(ctx, args...)
+	return runBoundedTimeout(ctx, verifyTimeout, "", args...)
 }
 
 // ServerList returns configured servers.
