@@ -164,6 +164,11 @@ func (o *observeState) load() error {
 		}
 		c.Token = tok
 	}
+	if c := rec.Connection; c != nil {
+		// Stored by a build that did not sanitize the discovery doc.
+		c.DashboardURL = safeDiscoveryURL(c.DashboardURL)
+		c.IngestURL = safeDiscoveryURL(c.IngestURL)
+	}
 	o.rec = rec
 	return nil
 }
@@ -305,7 +310,9 @@ func fetchObserveDoc(ctx context.Context, baseURL string, allowInternal bool) (*
 		return nil, fmt.Errorf("%s answered %s (no Teploy discovery doc — is this the dashboard listener, and is discovery on?)", hostOf(baseURL), resp.Status)
 	}
 	var doc siblingDiscoveryDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Product == "" {
+	err = json.Unmarshal(raw, &doc)
+	sanitizeDiscoveryDoc(&doc)
+	if err != nil || doc.Product == "" {
 		return nil, errors.New("the address answered, but not with a Teploy discovery doc")
 	}
 	return &doc, nil
@@ -410,7 +417,7 @@ func (c *observeConnection) view() observeConnectionView {
 	}
 	return observeConnectionView{
 		BaseURL: c.BaseURL, InstanceID: c.InstanceID, Product: c.Product, Version: c.Version,
-		DashboardURL: c.DashboardURL, IngestURL: c.IngestURL, Capabilities: caps,
+		DashboardURL: safeDiscoveryURL(c.DashboardURL), IngestURL: safeDiscoveryURL(c.IngestURL), Capabilities: caps,
 		TokenFP: c.TokenFP, AllowInternal: c.AllowInternal, ScopesSeen: scopes,
 		ConnectedAt: c.ConnectedAt, ConnectedBy: c.ConnectedBy,
 	}
@@ -447,7 +454,7 @@ func (s *Server) observeHint() siblingObserveHint {
 	}
 	// Prefer the doc's own dashboard URL; fall back to the address that
 	// answered, which is evidence, not a guess.
-	base := best.Doc.DashboardURL
+	base := safeDiscoveryURL(best.Doc.DashboardURL)
 	if base == "" {
 		base = best.BaseURL
 	}

@@ -717,6 +717,21 @@ document.addEventListener('alpine:init', () => {
     'twitter.com': 'M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z',
   };
 
+  // safeHttpURL returns url when it is an absolute http(s) URL and null
+  // otherwise, for every :href bound to a URL another system supplied (a
+  // sibling's discovery doc, an env var). The server already refuses
+  // anything else (audit D-1); this is the render-side half, so a
+  // javascript: or data: URL can never become a clickable link even if one
+  // slips through. null makes Alpine drop the attribute entirely.
+  window.safeHttpURL = function (url) {
+    if (typeof url !== 'string' || url.trim() === '') return null;
+    try {
+      const u = new URL(url.trim());
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return null;
+      return u.href;
+    } catch { return null; }
+  };
+
   // glyphPath returns the SVG path to draw for a link, or '' to fall back to
   // the favicon. An explicit icon always wins over the built-in table.
   window.linkGlyph = function (item) {

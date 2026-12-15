@@ -46,6 +46,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/useteploy/teploy-dash/internal/cli"
 	"github.com/useteploy/teploy-dash/internal/durable"
@@ -155,6 +157,67 @@ type siblingDiscoveryDoc struct {
 	Capabilities []string `json:"capabilities"`
 }
 
+// Bounds on what a discovery doc may carry. The doc is unauthenticated and
+// served by any container that wears a product label, so every field is
+// attacker-controlled input.
+const (
+	maxDiscoveryField        = 256
+	maxDiscoveryCapabilities = 64
+)
+
+// sanitizeDiscoveryDoc makes an unauthenticated discovery doc safe to store
+// and render. Its URLs end up in href attributes (the product switcher, the
+// Observe link, the siblings page) and in app env (the ingest URL), so each
+// must be an absolute http(s) URL without credentials — the same rule as a
+// shared shortcut. Anything else (javascript:, data:, a relative path) is
+// dropped to "", which every consumer already reads as "unknown, not
+// published". Over-long text fields are dropped the same way, and the
+// capability list is bounded.
+func sanitizeDiscoveryDoc(doc *siblingDiscoveryDoc) {
+	if doc == nil {
+		return
+	}
+	doc.DashboardURL = safeDiscoveryURL(doc.DashboardURL)
+	doc.IngestURL = safeDiscoveryURL(doc.IngestURL)
+	doc.Product = boundedDiscoveryText(doc.Product)
+	doc.Version = boundedDiscoveryText(doc.Version)
+	doc.InstanceID = boundedDiscoveryText(doc.InstanceID)
+	if len(doc.Capabilities) > 0 {
+		kept := make([]string, 0, min(len(doc.Capabilities), maxDiscoveryCapabilities))
+		for _, c := range doc.Capabilities {
+			if c = boundedDiscoveryText(c); c != "" && len(kept) < maxDiscoveryCapabilities {
+				kept = append(kept, c)
+			}
+		}
+		doc.Capabilities = kept
+	}
+}
+
+// safeDiscoveryURL returns raw (trimmed) when it is an absolute http(s) URL
+// without credentials, and "" otherwise.
+func safeDiscoveryURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 || validateShortcutURL(raw) != nil {
+		return ""
+	}
+	return raw
+}
+
+// boundedDiscoveryText drops a field that is too long or carries control
+// characters; it is display text, never markup.
+func boundedDiscoveryText(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > maxDiscoveryField || !utf8.ValidString(s) {
+		return ""
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return s
+}
+
 // Discovery endpoints by family: the teploy family serves
 // /.well-known/teploy.json; the forgejo family has no discovery doc, and its
 // plain /api/v1/version is the sighting instead.
@@ -250,6 +313,18 @@ func (s *Server) initSiblings(dataDir string) {
 	}
 	if snap.Servers == nil {
 		snap.Servers = map[string]*siblingsServerRecord{}
+	}
+	// Docs stored by an older build were never sanitized: clean them on the
+	// way in, so a hostile dashboard_url already on disk never reaches nav.
+	for _, rec := range snap.Servers {
+		if rec == nil {
+			continue
+		}
+		for _, p := range rec.Probes {
+			if p != nil {
+				sanitizeDiscoveryDoc(p.Doc)
+			}
+		}
 	}
 	snap.Owner = siblingsOwner
 	sb.snap = snap
@@ -652,7 +727,9 @@ func probeSiblingTargets(ctx context.Context, p *siblingProbe, product string, t
 			var v struct {
 				Version string `json:"version"`
 			}
-			if err := json.Unmarshal(body, &v); err != nil || v.Version == "" {
+			err := json.Unmarshal(body, &v)
+			v.Version = boundedDiscoveryText(v.Version)
+			if err != nil || v.Version == "" {
 				lastErr = base + " answered, but not with a version"
 				continue
 			}
@@ -660,7 +737,9 @@ func probeSiblingTargets(ctx context.Context, p *siblingProbe, product string, t
 			return
 		}
 		var doc siblingDiscoveryDoc
-		if err := json.Unmarshal(body, &doc); err != nil || doc.Product == "" {
+		decodeErr := json.Unmarshal(body, &doc)
+		sanitizeDiscoveryDoc(&doc)
+		if decodeErr != nil || doc.Product == "" {
 			lastErr = base + " answered, but not with a Teploy discovery doc"
 			continue
 		}
@@ -867,10 +946,12 @@ func (s *Server) siblingNavURL(product string) string {
 			if p.State != probeConfirmed || p.Doc == nil || p.Doc.Product != product {
 				continue
 			}
-			if p.Doc.DashboardURL == "" || !p.ProbedAt.After(bestAt) {
+			// Re-checked at render: only an absolute http(s) URL may become
+			// a switcher link (D-1), whatever path the doc took to get here.
+			if safeDiscoveryURL(p.Doc.DashboardURL) == "" || !p.ProbedAt.After(bestAt) {
 				continue
 			}
-			best, bestAt = p.Doc.DashboardURL, p.ProbedAt
+			best, bestAt = safeDiscoveryURL(p.Doc.DashboardURL), p.ProbedAt
 		}
 	}
 	return best

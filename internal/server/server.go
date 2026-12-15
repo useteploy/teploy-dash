@@ -4221,18 +4221,40 @@ func (s *Server) teployNav(current string) map[string]interface{} {
 		if url == "" && p.key != "cloud" {
 			url = s.discoverSibling(p.key)
 		}
-		if url != "" {
+		// D-1: whatever the source (env, discovery doc, fleet), a link the
+		// switcher renders as href must be an absolute http(s) URL.
+		if url = safeNavURL(p.env, url); url != "" {
 			apps = append(apps, map[string]string{"key": p.key, "label": p.label, "url": url})
 		}
 	}
 	// The forgejo family is not a Teploy product, so the switcher lists it
 	// only when the operator names its URL. A forge found on the fleet still
 	// shows on the siblings page; it does not join the product switcher.
-	if forgejo := strings.TrimSpace(os.Getenv("TEPLOY_NAV_FORGEJO_URL")); forgejo != "" {
+	if forgejo := safeNavURL("TEPLOY_NAV_FORGEJO_URL", os.Getenv("TEPLOY_NAV_FORGEJO_URL")); forgejo != "" {
 		apps = append(apps, map[string]string{"key": "forgejo", "label": "Forgejo", "url": forgejo})
 	}
 	return map[string]interface{}{"current": current, "apps": apps}
 }
+
+// safeNavURL returns raw when it is an absolute http(s) URL without
+// credentials and "" otherwise, logging once per distinct bad value so an
+// operator who mistyped a TEPLOY_NAV_* variable can see why the entry is
+// missing.
+func safeNavURL(source, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if safe := safeDiscoveryURL(raw); safe != "" {
+		return safe
+	}
+	if _, seen := rejectedNavURLs.LoadOrStore(source+"\x00"+raw, true); !seen {
+		log.Printf("[nav] ignoring %s: the switcher only links absolute http(s) URLs", source)
+	}
+	return ""
+}
+
+var rejectedNavURLs sync.Map
 
 // discoverSibling finds a sibling product already deployed on this fleet, so the
 // switcher configures itself for the common case where all three were deployed
