@@ -614,6 +614,7 @@ func (s *Server) initMCP(version string) {
 	}
 	s.mcpTokens = tokens
 	handler := mcp.NewHandler(tokens, mcp.Tools(mcpBackend{s: s}), version)
+	handler.SetAuthorizer(s.authorizeMCPToken)
 
 	// The MCP endpoint authenticates itself (bearer) — registered on the
 	// mux like everything else, but exempted from the session gate in wrap.
@@ -714,6 +715,15 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 		capabilities := body.Capabilities
 		if len(capabilities) == 0 {
 			capabilities = mcp.DefaultCapabilities(body.ReadOnly)
+		}
+		// D-2: a token is bound to the account minting it and may only
+		// carry capabilities that account holds right now.
+		if kind, subject, held, ok := mintCreator(r); ok {
+			if missing := held.Missing(capabilities); len(missing) > 0 {
+				writeErrorStatus(w, "a token cannot carry capabilities your account does not hold: "+strings.Join(missing, ", "), http.StatusForbidden)
+				return
+			}
+			opts.CreatorKind, opts.CreatorSubject = kind, subject
 		}
 		// The account on the request is recorded on the token (attribution
 		// for its audit trail) and is the actor of the entry below.

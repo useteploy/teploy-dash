@@ -54,8 +54,17 @@ type Token struct {
 	// an action performed with the token can be traced to who delegated it.
 	// Attribution only: it grants nothing. Empty on tokens minted before the
 	// field existed.
-	CreatedBy    string   `json:"created_by,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	CreatedBy string `json:"created_by,omitempty"`
+	// CreatorKind ("local" or "sso") and CreatorSubject (the account's
+	// stable key: a local username, or an SSO principal's issuer-namespaced
+	// subject) bind the token to the account that minted it (audit D-2,
+	// 2026-12). Dash checks the binding on every request: a token whose
+	// creator is gone stops authenticating, and its capabilities are capped
+	// at the creator's live set. Empty on tokens minted before the binding
+	// existed (see Server.authorizeMCPToken for how those resolve).
+	CreatorKind    string   `json:"creator_kind,omitempty"`
+	CreatorSubject string   `json:"creator_subject,omitempty"`
+	Capabilities   []string `json:"capabilities,omitempty"`
 	// Servers and Apps are optional target scope restrictions. When both are
 	// empty, the token is unscoped (all servers and apps, exact prior
 	// behaviour). When either is set, a target (server, app) is in scope iff
@@ -276,6 +285,10 @@ type MintOptions struct {
 	ExpiresAt *time.Time
 	Servers   []string
 	Apps      []string // each "server/app"
+	// CreatorKind and CreatorSubject bind the token to the minting account
+	// (see Token). Both empty on a dashboard without accounts.
+	CreatorKind    string
+	CreatorSubject string
 }
 
 var scopeIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -408,16 +421,18 @@ func (s *TokenStore) MintWithOptions(name string, capabilities []string, created
 	}
 	granted := caps.NewSet(capabilities...)
 	t := Token{
-		ID:           hex.EncodeToString(id),
-		Name:         name,
-		Hash:         hashToken(plaintext),
-		ReadOnly:     !granted.Allow(caps.ExecuteDeploy) && !granted.Allow(caps.ExecuteMutate),
-		CreatedBy:    createdBy,
-		Capabilities: caps.Normalize(capabilities),
-		Servers:      servers,
-		Apps:         apps,
-		CreatedAt:    now,
-		ExpiresAt:    expiresAt,
+		ID:             hex.EncodeToString(id),
+		Name:           name,
+		Hash:           hashToken(plaintext),
+		ReadOnly:       !granted.Allow(caps.ExecuteDeploy) && !granted.Allow(caps.ExecuteMutate),
+		CreatedBy:      createdBy,
+		CreatorKind:    opts.CreatorKind,
+		CreatorSubject: opts.CreatorSubject,
+		Capabilities:   caps.Normalize(capabilities),
+		Servers:        servers,
+		Apps:           apps,
+		CreatedAt:      now,
+		ExpiresAt:      expiresAt,
 	}
 
 	candidate := append(append([]Token(nil), s.tokens...), t)
@@ -473,6 +488,30 @@ func (s *TokenStore) Delete(id string) error {
 		}
 	}
 	return fmt.Errorf("token not found")
+}
+
+// DeleteWhere revokes every token match selects, persisting before the live
+// state changes (as Delete does), and returns the revoked records.
+func (s *TokenStore) DeleteWhere(match func(Token) bool) ([]Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := make([]Token, 0, len(s.tokens))
+	var removed []Token
+	for _, t := range s.tokens {
+		if match(cloneToken(t)) {
+			removed = append(removed, cloneToken(t))
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := s.saveLocked(kept); err != nil {
+		return nil, err
+	}
+	s.tokens = kept
+	return removed, nil
 }
 
 // lastUsedFlushInterval bounds how often Verify persists usage telemetry.

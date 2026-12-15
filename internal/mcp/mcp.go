@@ -52,6 +52,17 @@ type Handler struct {
 	tokens  *TokenStore
 	tools   []Tool
 	version string // dash version for serverInfo
+	// authorize, when set, re-checks a verified token against live state
+	// on every request: it may narrow the token (the returned copy is what
+	// tools see) or refuse it. See SetAuthorizer.
+	authorize func(Token) (Token, bool)
+}
+
+// SetAuthorizer installs the per-request token check (audit D-2): dash uses
+// it to refuse a token whose creating account is gone and to cap the
+// token's capabilities at the creator's live set. Call before serving.
+func (h *Handler) SetAuthorizer(fn func(Token) (Token, bool)) {
+	h.authorize = fn
 }
 
 // NewHandler builds the MCP handler over a token store and tool set.
@@ -175,7 +186,11 @@ func (h *Handler) authenticate(r *http.Request) (Token, bool) {
 	if !strings.HasPrefix(auth, scheme) {
 		return Token{}, false
 	}
-	return h.tokens.Verify(strings.TrimSpace(strings.TrimPrefix(auth, scheme)))
+	tok, ok := h.tokens.Verify(strings.TrimSpace(strings.TrimPrefix(auth, scheme)))
+	if !ok || h.authorize == nil {
+		return tok, ok
+	}
+	return h.authorize(tok)
 }
 
 func (h *Handler) dispatch(r *http.Request, req rpcRequest, tok Token) rpcResponse {

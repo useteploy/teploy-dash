@@ -977,6 +977,8 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.gate.deleteUserSessions(username)
+		// D-2: the account's MCP tokens go with it.
+		s.revokeCreatorMCPTokens(r, mcpCreatorLocal, username, nil, "the creating account was deleted")
 		writeData(w, map[string]bool{"ok": true})
 
 	case r.Method == http.MethodPut && sub == "":
@@ -1009,6 +1011,7 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			s.revokeCreatorMCPTokens(r, mcpCreatorLocal, username, s.gate.liveLocalCapabilities(username), "the creating account's capabilities changed")
 			writeData(w, map[string]bool{"ok": true})
 			return
 		}
@@ -1019,6 +1022,7 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 		// Force the user to re-authenticate so their new role takes effect in a
 		// fresh session rather than lingering at the old privilege.
 		s.gate.deleteUserSessions(username)
+		s.revokeCreatorMCPTokens(r, mcpCreatorLocal, username, s.gate.liveLocalCapabilities(username), "the creating account's role changed")
 		writeData(w, map[string]bool{"ok": true})
 
 	case r.Method == http.MethodPost && sub == "narrow-to-preset":
@@ -1034,6 +1038,7 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		s.revokeCreatorMCPTokens(r, mcpCreatorLocal, username, s.gate.liveLocalCapabilities(username), "the creating account was narrowed to its preset")
 		writeData(w, map[string]bool{"ok": true})
 
 	case r.Method == http.MethodPost && sub == "password":
