@@ -64,6 +64,30 @@ exposing the container directly; a dedicated SSH identity plus a pre-provisioned
 known_hosts (`-v ./known_hosts:/root/.ssh/known_hosts:ro`) is preferable to
 mounting a personal SSH directory.
 
+#### Run Dash on its own hostname
+
+Browsers scope cookies by host, not by port. If Dash is reached as
+`http://<address>:3456` and other web apps answer on the same address (any
+port), the browser sends Dash's session cookie to all of them, and any one of
+them can read it. Give Dash a hostname no other app uses and serve it over
+HTTPS:
+
+- a reverse proxy with TLS (Caddy, nginx) on a name such as
+  `dash.example.com`, or Tailscale Serve on a MagicDNS name such as
+  `dash.<tailnet>.ts.net`;
+- set `TEPLOY_DASH_TRUSTED_PROXY` to the proxy's address as Dash sees it, so
+  Dash honours the proxy's `X-Forwarded-Proto: https`;
+- bind Dash's own port to loopback (`-p 127.0.0.1:3456:3456`) so the
+  plain-HTTP address is not reachable around the proxy.
+
+Over HTTPS the session cookie is named `__Host-teploy_dash_session`: the
+browser then enforces `Secure`, `Path=/` and no `Domain`, so it is never sent
+over plain HTTP and is bound to that one host. Existing sessions carry over:
+the first HTTPS request with the old `teploy_dash_session` cookie moves the
+session to the new name without a new sign-in. Plain HTTP (localhost, a
+tailnet address) keeps working with the old cookie name; on a shared address
+it stays readable by the other apps there.
+
 ### Install script
 
 Downloads the installer from the latest release (not the mutable `main`

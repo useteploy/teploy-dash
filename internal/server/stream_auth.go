@@ -11,11 +11,11 @@ func (s *Server) streamAuthorized(r *http.Request) bool {
 	if s.gate == nil {
 		return true
 	}
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil {
+	token, _, found := s.gate.sessionToken(r)
+	if !found {
 		return false
 	}
-	session, ok := s.gate.lookupSession(cookie.Value)
+	session, ok := s.gate.lookupSession(token)
 	if !ok {
 		return false
 	}

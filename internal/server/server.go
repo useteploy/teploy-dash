@@ -825,6 +825,14 @@ const (
 	maxRequestBodySize = 1 << 20
 )
 
+// sessionCookieHost is the session cookie's name over HTTPS (audit X-2).
+// The __Host- prefix makes the browser enforce Secure, Path=/ and no
+// Domain, so the cookie is bound to this exact host and can't be planted by
+// a sibling subdomain. Browsers still scope cookies by host, not port: only
+// a hostname of Dash's own keeps other apps on the same address from
+// receiving it (see README "Run Dash on its own hostname").
+const sessionCookieHost = "__Host-teploy_dash_session"
+
 func newAuthGate(user, pass, credFile string) *authGate {
 	g := &authGate{
 		user:           user,
@@ -1132,10 +1140,10 @@ func (g *authGate) wrap(next http.Handler) http.Handler {
 		}
 
 		ip := g.clientIP(r)
-		cookie, cookieErr := r.Cookie(sessionCookie)
+		token, cookieName, hasCookie := g.sessionToken(r)
 		var session *sessionInfo
-		if cookieErr == nil {
-			session, _ = g.lookupSession(cookie.Value)
+		if hasCookie {
+			session, _ = g.lookupSession(token)
 		}
 		// A live session is validated against the CURRENT principal state
 		// before it authorizes anything — unconditionally, for local and
@@ -1159,14 +1167,19 @@ func (g *authGate) wrap(next http.Handler) http.Handler {
 			}
 			g.credMu.RUnlock()
 			if live == nil {
-				g.deleteSession(cookie.Value)
+				g.deleteSession(token)
 				session = nil
 			} else {
 				session = live
 				// Idle-sliding expiry: only a session that just passed epoch
 				// revalidation is renewed, at most about once a day.
-				if exp, ok := g.renewSession(cookie.Value); ok {
-					g.setSessionCookieUntil(w, r, cookie.Value, exp)
+				if exp, ok := g.renewSession(token); ok {
+					g.setSessionCookieUntil(w, r, token, exp)
+				} else if cookieName != g.sessionCookieName(r) {
+					// X-2 migration: a session signed in before the
+					// __Host- cookie existed moves to it on its next HTTPS
+					// request, keeping its token and expiry.
+					g.setSessionCookieUntil(w, r, token, session.exp)
 				}
 			}
 		}
@@ -1386,10 +1399,7 @@ func (g *authGate) handleChangePassword(w http.ResponseWriter, r *http.Request) 
 	}
 	// Invalidate only this user's sessions — other users stay signed in.
 	g.deleteUserSessions(session.user)
-	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: g.secureCookie(r), SameSite: http.SameSiteLaxMode,
-	})
+	g.clearSessionCookies(w, r)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }
@@ -1405,15 +1415,69 @@ func (g *authGate) setSessionCookieUntil(w http.ResponseWriter, r *http.Request,
 	if maxAge < 1 {
 		maxAge = 1
 	}
+	secure := g.secureCookie(r)
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
+		Name:     g.sessionCookieName(r),
 		Value:    token,
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   g.secureCookie(r),
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	// Over HTTPS the session lives under the __Host- name: retire a legacy
+	// cookie the browser still sends, so it stops travelling at all.
+	if secure {
+		if _, err := r.Cookie(sessionCookie); err == nil {
+			http.SetCookie(w, &http.Cookie{
+				Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
+				HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+			})
+		}
+	}
+}
+
+// sessionCookieName is the cookie the session is written under: the
+// __Host- name over HTTPS, the plain name over HTTP (where browsers refuse
+// a __Host- cookie, which requires Secure).
+func (g *authGate) sessionCookieName(r *http.Request) string {
+	if g.secureCookie(r) {
+		return sessionCookieHost
+	}
+	return sessionCookie
+}
+
+// sessionToken returns the session token the request presents and the
+// cookie it came in. Over HTTPS the __Host- cookie wins; the plain cookie
+// is still accepted so sessions signed in before the change survive (they
+// are moved to the __Host- name by the gate). Over HTTP only the plain
+// cookie exists.
+func (g *authGate) sessionToken(r *http.Request) (token, name string, ok bool) {
+	if g.secureCookie(r) {
+		if c, err := r.Cookie(sessionCookieHost); err == nil && c.Value != "" {
+			return c.Value, sessionCookieHost, true
+		}
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		return c.Value, sessionCookie, true
+	}
+	return "", "", false
+}
+
+// clearSessionCookies expires every session cookie name this request could
+// carry.
+func (g *authGate) clearSessionCookies(w http.ResponseWriter, r *http.Request) {
+	secure := g.secureCookie(r)
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
+	})
+	if secure {
+		http.SetCookie(w, &http.Cookie{
+			Name: sessionCookieHost, Value: "", Path: "/", MaxAge: -1,
+			HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 // hasStoredUser reports whether a local account exists under the name.
@@ -1446,18 +1510,13 @@ func (g *authGate) handleLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		g.deleteSession(cookie.Value)
+	// Both names: a browser mid-migration may still hold the plain cookie.
+	for _, name := range []string{sessionCookieHost, sessionCookie} {
+		if cookie, err := r.Cookie(name); err == nil {
+			g.deleteSession(cookie.Value)
+		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   g.secureCookie(r),
-		SameSite: http.SameSiteLaxMode,
-	})
+	g.clearSessionCookies(w, r)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }
@@ -4335,8 +4394,8 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 // which reads as being signed out.
 func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	if s.gate != nil {
-		if cookie, err := r.Cookie(sessionCookie); err == nil {
-			if _, ok := s.gate.lookupSession(cookie.Value); ok {
+		if token, _, ok := s.gate.sessionToken(r); ok {
+			if _, ok := s.gate.lookupSession(token); ok {
 				http.Redirect(w, r, "/", http.StatusFound)
 				return
 			}
