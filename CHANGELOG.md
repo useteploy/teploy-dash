@@ -4,7 +4,12 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.37] - 2026-12-14
+
 ### Security
+
+- Embeds teploy-cli v0.1.62 (dual-signed updates required, OpenBao TLS for
+  new deployments, Go 1.26.12).
 
 - Go 1.27.5 (Dockerfile, CI and release; net/http GO-2026-7049/7051/7052) and
   go-jose v4.1.6 (GO-2026-6810/6812/6813). govulncheck is clean.
