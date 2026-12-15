@@ -4,6 +4,11 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Security
+
+- Go 1.27.5 (Dockerfile, CI and release; net/http GO-2026-7049/7051/7052) and
+  go-jose v4.1.6 (GO-2026-6810/6812/6813). govulncheck is clean.
+
 ## [0.1.34] - 2026-12-05
 
 ### Security
