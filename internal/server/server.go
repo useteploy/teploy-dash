@@ -437,6 +437,7 @@ func New(config Config) *Server {
 	}
 	if !config.NoAuth {
 		s.gate = newAuthGate(config.AuthUser, config.AuthPass, filepath.Join(config.DataDir, "auth.json"))
+		s.gate.onSSORoleChanged = s.revokeSSOCreatorTokensOnRoleChange
 		if oa := newOIDCAuth(); oa != nil {
 			s.gate.oidc = oa
 			// SSO satisfies authentication even with no local users, so don't
@@ -772,6 +773,10 @@ type authGate struct {
 	setupRequired  bool
 	// Optional OIDC single sign-on. nil when not configured.
 	oidc *oidcAuth
+	// onSSORoleChanged, when set, runs after a sign-in changed an existing
+	// principal's role (the identity provider is authoritative for it). New
+	// installs the MCP-token revocation of audit D-2; see signInOIDCPrincipal.
+	onSSORoleChanged func(subject, from, to string)
 	// Rate limiting
 	trustedProxies []*net.IPNet
 	mu             sync.Mutex

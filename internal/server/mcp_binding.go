@@ -13,6 +13,7 @@ package server
 //     the token list shows what is actually usable.
 
 import (
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -119,8 +120,9 @@ func mintCreator(r *http.Request) (kind, subject string, held caps.Set, ok bool)
 // revokeCreatorMCPTokens revokes the tokens bound to one account that the
 // account can no longer back: all of them when keep is nil (the account
 // was deleted), otherwise those holding a capability outside keep (a role
-// or capability change narrowed the account). Each revocation is audited.
-func (s *Server) revokeCreatorMCPTokens(r *http.Request, kind, subject string, keep caps.Set, reason string) {
+// or capability change narrowed the account). Each revocation is audited
+// under actor (the label the audit trail shows for who triggered it).
+func (s *Server) revokeCreatorMCPTokens(actor, kind, subject string, keep caps.Set, reason string) {
 	if s.mcpTokens == nil || subject == "" {
 		return
 	}
@@ -137,11 +139,11 @@ func (s *Server) revokeCreatorMCPTokens(r *http.Request, kind, subject string, k
 	}
 	removed, err := s.mcpTokens.DeleteWhere(match)
 	if err != nil {
-		s.auditf(r, "mcp.token.revoke", "account/"+subject, "revoking tokens after %s failed: %v", reason, err)
+		s.auditAs(actor, "mcp.token.revoke", "account/"+subject, "revoking tokens after %s failed: %v", reason, err)
 		return
 	}
 	for _, t := range removed {
-		s.auditf(r, "mcp.token.revoke", "mcp-token/"+t.ID, "name=%q; revoked: %s", t.Name, reason)
+		s.auditAs(actor, "mcp.token.revoke", "mcp-token/"+t.ID, "name=%q; revoked: %s", t.Name, reason)
 	}
 }
 
@@ -154,4 +156,34 @@ func (g *authGate) liveLocalCapabilities(username string) caps.Set {
 		return capabilitiesForProfile(u.CapabilityProfile, u.Capabilities, u.Role)
 	}
 	return nil
+}
+
+// liveSSOCapabilities returns an SSO principal's current capability set
+// (nil when the principal does not exist).
+func (g *authGate) liveSSOCapabilities(subject string) caps.Set {
+	g.credMu.RLock()
+	defer g.credMu.RUnlock()
+	if p := g.oidcPrincipals[subject]; p != nil {
+		return capabilitiesForProfile(p.CapabilityProfile, p.Capabilities, p.Role)
+	}
+	return nil
+}
+
+// revokeSSOCreatorTokensOnRoleChange is the gate's onSSORoleChanged hook
+// (audit D-2). A local account's role changes inside dash, where the
+// handlers revoke right away; an SSO role change arrives with a sign-in,
+// so this is where those tokens go. The audit entry is attributed to the
+// principal who signed in, by its display name.
+func (s *Server) revokeSSOCreatorTokensOnRoleChange(subject, from, to string) {
+	s.gate.credMu.RLock()
+	actor := ""
+	if p := s.gate.oidcPrincipals[subject]; p != nil {
+		actor = p.Username
+	}
+	s.gate.credMu.RUnlock()
+	if actor == "" {
+		actor = subject
+	}
+	s.revokeCreatorMCPTokens(actor, mcpCreatorSSO, subject, s.gate.liveSSOCapabilities(subject),
+		fmt.Sprintf("the creating account's role changed at sign-in (%s -> %s)", from, to))
 }

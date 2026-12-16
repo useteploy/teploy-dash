@@ -400,10 +400,16 @@ func requestActor(r *http.Request) string {
 }
 
 func (s *Server) auditf(r *http.Request, action, target, format string, args ...any) {
+	s.auditAs(requestActor(r), action, target, format, args...)
+}
+
+// auditAs appends one audit entry under an explicit actor label, for
+// changes no authenticated request triggered (an SSO sign-in).
+func (s *Server) auditAs(actor, action, target, format string, args ...any) {
 	if s.alerts.audit == nil {
 		return
 	}
-	s.alerts.audit.Append(audit.Entry{Actor: requestActor(r), Action: action, Target: target, Detail: fmt.Sprintf(format, args...)})
+	s.alerts.audit.Append(audit.Entry{Actor: actor, Action: action, Target: target, Detail: fmt.Sprintf(format, args...)})
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {

@@ -671,6 +671,8 @@ actions `teploy_deploy`, `teploy_rollback`, `teploy_restart`, `teploy_stop`,
 operation the dashboard's button does, attributed to the token),
 `teploy_lock`/`unlock`, `teploy_set_env`, `teploy_unset_env`. Tokens are
 256-bit secrets stored hashed in the dash data dir; revocation is immediate.
+A token never outlives the account that minted it, and never exceeds that
+account's capabilities (see **MCP tokens** under the capability matrix).
 
 **Retrying a write.** The tools that queue an operation — deploy, rollback,
 restart, stop, start, maintenance on/off — take an optional
@@ -977,6 +979,11 @@ in-scope targets (returning not-found for out-of-scope targets and never
 replaying out-of-scope operations). Minting and revoking a
 token is audited (including expiry and scope on mint), and a token records the
 account that minted it, so its writes can be traced to who delegated them.
+A token is also bound to that account: it can only be minted with
+capabilities the account holds, and every MCP request re-checks it against
+the account. Deleting the account revokes its tokens; changing its role or
+capabilities revokes the ones it can no longer back (an SSO role change
+reaches Dash at the account's next sign-in, which is when those tokens go).
 Existing tokens without an expiry keep working and are labelled `no expiry`.
 Tokens minted before
 the matrix (no recorded set) derive one from their read-only flag: a full

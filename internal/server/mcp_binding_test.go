@@ -225,3 +225,137 @@ func TestMCPTokenNarrowedToCreatorsLiveCapabilities(t *testing.T) {
 		t.Fatal("sso token authorized after its principal was removed")
 	}
 }
+
+// mintAsSSO mints an MCP token in an SSO principal's session through the
+// full middleware chain, and returns the stored token's binding.
+func mintAsSSO(t *testing.T, s *Server, subject, user, role string, epoch uint64, body string) (*httptest.ResponseRecorder, boundMint) {
+	t.Helper()
+	rec := ssoDo(t, s, subject, user, role, http.MethodPost, "/api/mcp-tokens", body, epoch)
+	var env struct {
+		Data boundMint `json:"data"`
+	}
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rec, env.Data
+}
+
+// An SSO principal's role comes from the identity provider, so a downgrade
+// arrives with the next sign-in: that sign-in revokes the tokens the new
+// role no longer covers, exactly as a local account's role change does.
+func TestMCPTokensRevokedOnSSORoleDowngrade(t *testing.T) {
+	s := newCapsServer(t, t.TempDir())
+	seedPresetUsers(t, s)
+	sub := oidcSubjectID("https://idp.example", "u-d2")
+	epoch := mintSSO(t, s, sub, "sam", RoleAdmin)
+
+	rec, deployTok := mintAsSSO(t, s, sub, "sam", RoleAdmin, epoch, `{"name":"deployer","capabilities":["view.metadata","execute.deploy"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sso admin mint: %d %s", rec.Code, rec.Body.String())
+	}
+	stored, _ := s.mcpTokens.Lookup(deployTok.ID)
+	if stored.CreatorKind != mcpCreatorSSO || stored.CreatorSubject != sub {
+		t.Fatalf("token binding = %q/%q, want sso/%s", stored.CreatorKind, stored.CreatorSubject, sub)
+	}
+	_, readTok := mintAsSSO(t, s, sub, "sam", RoleAdmin, epoch, `{"name":"reader","capabilities":["view.metadata"]}`)
+	if mcpStatus(t, s, deployTok.Token) != http.StatusOK {
+		t.Fatal("fresh token does not authenticate")
+	}
+
+	// The identity provider demotes sam; the next sign-in brings the new role.
+	if _, live, err := s.gate.signInOIDCPrincipal(sub, "sam", "sam@x.example", RoleViewer); err != nil || live != RoleViewer {
+		t.Fatalf("sign-in after downgrade: role %q err %v", live, err)
+	}
+	if _, ok := s.mcpTokens.Lookup(deployTok.ID); ok {
+		t.Fatal("deploy token survived its SSO creator's downgrade to viewer")
+	}
+	if got := mcpStatus(t, s, deployTok.Token); got != http.StatusUnauthorized {
+		t.Fatalf("revoked deploy token: status %d, want 401", got)
+	}
+	if _, ok := s.mcpTokens.Lookup(readTok.ID); !ok {
+		t.Fatal("a token within the new role was revoked")
+	}
+	if got := mcpStatus(t, s, readTok.Token); got != http.StatusOK {
+		t.Fatalf("read token: status %d, want 200", got)
+	}
+	// The revocation is on the audit trail, attributed to the principal.
+	found := false
+	for _, e := range s.alerts.audit.Recent(200) {
+		if e.Action == "mcp.token.revoke" && e.Target == "mcp-token/"+deployTok.ID && e.Actor == "sam" &&
+			strings.Contains(e.Detail, "role changed at sign-in (admin -> viewer)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the sign-in revocation is not on the audit trail")
+	}
+}
+
+// A sign-in that keeps the role (a rename, a new device) touches no token.
+// (Preset principals other than admins hold no administer.credentials, so
+// they cannot mint at all; an admin's tokens are within an admin's set.)
+func TestMCPTokensSurviveSSOSignInWithoutRoleChange(t *testing.T) {
+	s := newCapsServer(t, t.TempDir())
+	seedPresetUsers(t, s)
+	sub := oidcSubjectID("https://idp.example", "u-d2-same")
+	epoch := mintSSO(t, s, sub, "kim", RoleAdmin)
+	rec, tok := mintAsSSO(t, s, sub, "kim", RoleAdmin, epoch, `{"name":"bot","capabilities":["view.metadata","execute.deploy"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sso admin mint: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, live, err := s.gate.signInOIDCPrincipal(sub, "kimberly", "kim@x.example", RoleAdmin); err != nil || live != RoleAdmin {
+		t.Fatalf("same-role sign-in: role %q err %v", live, err)
+	}
+	if _, ok := s.mcpTokens.Lookup(tok.ID); !ok {
+		t.Fatal("a same-role sign-in revoked a token")
+	}
+	if got := mcpStatus(t, s, tok.Token); got != http.StatusOK {
+		t.Fatalf("token after a same-role sign-in: %d, want 200", got)
+	}
+}
+
+// Narrowing a local account by its explicit capability set, or onto its
+// role's preset, revokes the tokens the new set no longer covers.
+func TestMCPTokensRevokedOnCapabilityNarrowing(t *testing.T) {
+	s := newCapsServer(t, t.TempDir())
+	seedPresetUsers(t, s)
+	if err := s.gate.createUser("ops", "opspass123", RoleEditor); err != nil {
+		t.Fatal(err)
+	}
+	if rec := capDo(t, s, "admin", RoleAdmin, http.MethodPut, "/api/users/ops", `{"capabilities":["view.metadata","execute.deploy","administer.credentials"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("set capabilities: %d %s", rec.Code, rec.Body.String())
+	}
+	_, deployTok := mintAs(t, s, "ops", RoleEditor, `{"name":"deployer","capabilities":["view.metadata","execute.deploy"]}`)
+	_, readTok := mintAs(t, s, "ops", RoleEditor, `{"name":"reader","capabilities":["view.metadata"]}`)
+	_, credTok := mintAs(t, s, "ops", RoleEditor, `{"name":"credholder","capabilities":["administer.credentials"]}`)
+	if _, ok := s.mcpTokens.Lookup(deployTok.ID); !ok {
+		t.Fatal("deploy token not minted")
+	}
+
+	// Drop execute.deploy from the account: its deploy token goes, the
+	// others stay.
+	if rec := capDo(t, s, "admin", RoleAdmin, http.MethodPut, "/api/users/ops", `{"capabilities":["view.metadata","administer.credentials"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("narrow capabilities: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := s.mcpTokens.Lookup(deployTok.ID); ok {
+		t.Fatal("deploy token survived losing execute.deploy")
+	}
+	for name, id := range map[string]string{"reader": readTok.ID, "credholder": credTok.ID} {
+		if _, ok := s.mcpTokens.Lookup(id); !ok {
+			t.Fatalf("%s token was revoked although the account still covers it", name)
+		}
+	}
+
+	// Narrow to the editor preset: administer.credentials is not in it.
+	if rec := capDo(t, s, "admin", RoleAdmin, http.MethodPost, "/api/users/ops/narrow-to-preset", ""); rec.Code != http.StatusOK {
+		t.Fatalf("narrow to preset: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := s.mcpTokens.Lookup(credTok.ID); ok {
+		t.Fatal("credentials token survived the account's narrowing to its preset")
+	}
+	if _, ok := s.mcpTokens.Lookup(readTok.ID); !ok {
+		t.Fatal("read token was revoked by the narrowing to preset")
+	}
+}
