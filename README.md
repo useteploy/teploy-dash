@@ -152,6 +152,14 @@ teploy-dash --nucleus-url postgres://localhost:5432/teploy_dash   # use Nucleus
 teploy-dash --no-auth                                   # local dev only
 ```
 
+`--no-auth` is for a loopback listener, and it answers only to the Host names
+`localhost` (and `*.localhost`), `127.0.0.1` and `::1`. A page that uses DNS
+rebinding — its own domain resolving to your loopback address — would
+otherwise reach the unauthenticated API as if it were same-origin. Open it as
+`http://localhost:PORT`. To put another name in front of it (a reverse proxy,
+an `/etc/hosts` entry), list names in `TEPLOY_DASH_ALLOWED_HOSTS`; anything
+else gets `421 Misdirected Request`.
+
 ## First success
 
 Terminal to first deploy action through the dashboard. Every step below
@@ -632,7 +640,7 @@ CI webhook, everything reconciles to the same files.
 | `--data` | `/var/teploy-dash` | Data dir for monitor history (file-store mode). |
 | `--deployments` | `/deployments` | Where the CLI writes per-app state files. |
 | `--nucleus-url` | _(empty)_ | Optional Nucleus / Postgres URL for monitor storage. Falls back to JSONL on connect failure. |
-| `--no-auth` | `false` | Disable authentication entirely. **Local dev only.** |
+| `--no-auth` | `false` | Disable authentication entirely. **Local dev only.** Answers only to loopback Host names (`localhost`, `127.0.0.1`, `::1`); see `TEPLOY_DASH_ALLOWED_HOSTS`. |
 | `--public-status` | `false` | Serve an unauthenticated public status page at `/status`. Off by default. |
 
 ## MCP (AI clients)
@@ -712,6 +720,7 @@ return 404.
 | `TEPLOY_DASH_PASSWORD` | _(optional)_ | Bootstrap password. If set, credentials are taken from this env var. If absent and no `users.json` exists, the first run shows the setup page to create an account. |
 | `TEPLOY_DASH_PUBLIC_STATUS` | _(off)_ | Set to `1`/`true` to enable the public `/status` page (same as `--public-status`). |
 | `TEPLOY_DASH_TRUSTED_PROXY` | _(none)_ | Comma-separated proxy IPs/CIDRs. When set, the real client IP is read from `X-Forwarded-For` (for rate-limiting) and `X-Forwarded-Proto` is trusted for the secure-cookie flag. Set this when running behind Caddy/nginx. |
+| `TEPLOY_DASH_ALLOWED_HOSTS` | _(none)_ | Comma-separated extra Host names (a port is optional and ignored) the dashboard answers to. With `--no-auth` the check is always on and `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` are always allowed, so a DNS-rebinding page cannot drive the unauthenticated API. With authentication on, setting this variable turns the same check on for every request (pre-auth routes included); unset, Dash answers to whatever name it was reached by. Other names get `421 Misdirected Request`. |
 | `TEPLOY_DASH_OPERATION_JOURNAL_BYTES` | `4194304` | Per-operation event-journal cap in bytes. When crossed, the journal is compacted to the retained tail (oldest events dropped, marked as a gap on replay). |
 | `TEPLOY_DASH_OPERATION_HISTORY_DAYS` | `30` | Retention age for finished operations: records and event journals older than this are deleted at startup. `0` keeps the default; set a huge value to effectively disable. |
 | `TEPLOY_DASH_MAX_OPERATIONS` | `5000` | Maximum retained operation records (oldest finished operations are removed first, live ones are never removed). |
