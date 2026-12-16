@@ -4,6 +4,8 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.38] - 2026-12-16
+
 ### Security
 
 Fixes from the December 2026 infrastructure audit (`AUDIT_OPEN.md`, "2026-12-15
@@ -24,7 +26,8 @@ infrastructure security audit").
   re-checks the account: deleting it revokes its tokens, and a role or
   capability change revokes the ones it can no longer back. An SSO role
   changes at the identity provider, so that revocation happens at the
-  account's next sign-in.
+  account's next sign-in, and "Revoke sessions" on an SSO identity revokes
+  its tokens too.
 - **`__Host-` session cookie over HTTPS.** Over TLS (directly, or behind a
   trusted proxy) the session cookie is `__Host-teploy_dash_session`; over
   plain HTTP it keeps its old name, and existing sessions move across on
