@@ -1,4 +1,4 @@
-FROM golang:1.27.5-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 # Build identity (A64): source-built images report the same version/commit/
 # date metadata goreleaser injects, so incident reports from a source build
 # don't masquerade as a clean release ("dev"). CI passes the checked-out
@@ -18,13 +18,21 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
         ./cmd/teploy-dash
 
 # Local builds may override this stage with a named archive context.
-FROM alpine:3.21 AS teploy-input
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS teploy-input
 
-FROM alpine:3.21
+# runtime-base is the whole OS package set the image ships: the digest-pinned
+# Alpine (audit B-1: 3.21 is past its support window; bump the tag and digest
+# together), upgraded so fixes published after the digest was cut are in,
+# plus what Dash and its delegated CLI calls need. It is a named stage so CI
+# builds exactly this and scans it (the image-scan job): the later stages
+# only add binaries from pinned, digest-verified archives.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime-base
 # tini is PID 1 (see ENTRYPOINT): it reaps orphaned healthcheck processes,
 # which teploy-dash itself never does.
-RUN apk add --no-cache ca-certificates tzdata wget tini git rsync openssh-client
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates tzdata wget tini git rsync openssh-client
 
+FROM runtime-base
 # Supply a signed strict-capable release pin, or a locally built archive via
 # the teploy-input build context with its independently verified digest.
 ARG TARGETARCH

@@ -25,6 +25,51 @@ jobs:
       - run: node --check cmd/teploy-dash/frontend/js/operations.js
       - run: node --test cmd/teploy-dash/frontend-test/*.test.mjs
 
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Audit B-1: every base image is pinned by digest, so a release can
+      # neither float onto an unreviewed image nor stay on one silently.
+      # A FROM that names a stage of the same build is not a base image; it
+      # inherits that stage's pin.
+      - name: Base images pinned by digest
+        run: |
+          stages="$(grep -hoE '^FROM[[:space:]].*[[:space:]]AS[[:space:]]+[A-Za-z0-9_-]+' Dockerfile Dockerfile.goreleaser \
+            | sed -E 's/.*[[:space:]]AS[[:space:]]+//' | sort -u | paste -sd'|' -)"
+          unpinned="$(grep -HnE '^FROM[[:space:]]' Dockerfile Dockerfile.goreleaser \
+            | grep -vE '@sha256:[0-9a-f]{64}([[:space:]]|$)' \
+            | grep -vE "^[^:]+:[0-9]+:FROM[[:space:]]+(${stages})([[:space:]]|$)" || true)"
+          if [ -n "$unpinned" ]; then
+            echo "Base images without a digest pin:"; echo "$unpinned"; exit 1
+          else
+            echo "Every base image is pinned by digest."
+          fi
+
+  # Audit B-1: the runtime image's OS packages, scanned for known
+  # vulnerabilities (the audit had to judge these by hand; nothing scanned
+  # the image). The base is digest-pinned, so a fixable finding means a newer
+  # Alpine point release fixes it: bump the tag and digest together.
+  # Advisory on purpose: an upstream CVE must not hold an urgent Dash fix
+  # hostage. A finding leaves a yellow check and the table in this job's
+  # log. Unfixed findings are ignored, since no bump removes them.
+  image-scan:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the runtime base
+        run: docker build --target runtime-base -f Dockerfile.goreleaser -t dash-runtime-base .
+      - name: Scan the runtime base for OS vulnerabilities
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: dash-runtime-base
+          scanners: vuln
+          pkg-types: os
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
   go:
     runs-on: ubuntu-latest
     # The template-consumer tests read the shipped catalog; locally they find
