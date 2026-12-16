@@ -516,7 +516,7 @@ func (g *authGate) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// issuance-vs-revocation race for external identities.
 	subject := oidcSubjectID(o.issuer, idToken.Subject)
 	email := strings.ToLower(strings.TrimSpace(claimString(claims["email"])))
-	epoch, liveRole, err := g.upsertOIDCPrincipal(subject, username, email, role)
+	epoch, liveRole, err := g.signInOIDCPrincipal(subject, username, email, role)
 	if err != nil {
 		log.Printf("auth: OIDC principal store failed: %v", err)
 		g.oidcFail(w, r, "SSO sign-in failed — please try again")

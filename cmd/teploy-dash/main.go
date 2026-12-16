@@ -159,6 +159,13 @@ func run() error {
 			}
 		}
 		log.Println("WARNING: --no-auth enabled. UI is accessible without authentication.")
+		// D-6: an unauthenticated dashboard answers only to loopback Host
+		// names, so a rebinding page cannot drive it from another origin.
+		if extra := strings.TrimSpace(os.Getenv(server.AllowedHostsEnv)); extra != "" {
+			log.Printf("--no-auth: besides localhost, 127.0.0.1 and ::1, requests are accepted only for the names in %s (%s)", server.AllowedHostsEnv, extra)
+		} else {
+			log.Printf("--no-auth: requests are accepted only for the Host names localhost, 127.0.0.1 and ::1; name any others in %s", server.AllowedHostsEnv)
+		}
 		authUser = ""
 		authPass = ""
 	}

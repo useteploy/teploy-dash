@@ -10,6 +10,95 @@ Open items: 0 P2 improvements, deferred findings (design/architecture)
 listed per pass below, 2 upstream (teploy-cli) items (both already fixed and
 adopted), plus recorded residuals inside partially-fixed findings.
 
+## 2026-12-15 infrastructure security audit — fixed, and what stays open
+
+Branch `fix/security-audit-2026-12`. An audit of the live products (read-only;
+the report lives outside this repository) raised seven findings against Dash.
+They are numbered here as the audit numbers them; nothing below names a host,
+address or path of the deployment.
+
+Fixed:
+
+- **D-1 (High) — `javascript:` link in the product switcher.** A fleet
+  container's unauthenticated `/.well-known/teploy.json` could put any string
+  into `dashboard_url`, which became the switcher's `href`. `dashboard_url`
+  and `ingest_url` must now be absolute http(s) URLs without credentials
+  (`validateShortcutURL`) when a document is read — the siblings probe, the
+  Observe connect/plan fetch, and documents loaded from disk — and again in
+  `teployNav`, the Observe hint and the connection view; every
+  `TEPLOY_NAV_*_URL` gets the same check. The page binds those hrefs through
+  `safeHttpURL`, and the other document fields are bounded text. Tests:
+  `discovery_url_test.go`, `discovery_links.test.mjs` (both fail on `main`).
+- **D-4 (Low) — no `script-src`.** The CSP now admits scripts from this origin
+  and the sha256 of each inline `<script>` the binary ships (hashed from the
+  embedded files), with `script-src-attr 'none'`. A `javascript:` link, an
+  injected inline script and an inline handler are all blocked; checked in
+  headless Chromium on every page and standalone page. `'unsafe-eval'`
+  remains for the standard Alpine build — that is A10, below.
+- **D-2 (Low) — MCP tokens uncapped and longer-lived than their creator.** A
+  token can only be minted with capabilities its creator holds; the token
+  records its creator, and every `/api/mcp` request re-checks the creator's
+  live capabilities (effective set = token ∩ creator; a missing creator is a
+  401). Deleting an account revokes its tokens; a role change, a custom
+  capability change and narrow-to-preset revoke the tokens the new set no
+  longer covers. An SSO role comes from the identity provider at sign-in, so
+  that revocation happens at the sign-in that brings the new role.
+- **X-2 (Medium) — session cookie readable by other apps on the same address
+  (code half).** Over HTTPS the cookie is `__Host-teploy_dash_session`; over
+  HTTP it keeps the old name; an existing session moves across on its next
+  HTTPS request. The deployment half is below.
+- **D-6 (Low) — DNS rebinding against `--no-auth`.** The serving paths now
+  refuse (421) any request whose Host is not `localhost`, `*.localhost`,
+  `127.0.0.0/8` or `::1` when authentication is off, plus names in
+  `TEPLOY_DASH_ALLOWED_HOSTS`; with authentication on the check runs only
+  when that variable is set. `hostallow_test.go`.
+- **D-5 (Low) — dependency versions.** x/net v0.65.0, x/crypto v0.62.0,
+  x/oauth2 v0.38.0 (and x/sync, x/sys, x/text as required). govulncheck
+  reported 11 advisories in required modules before and none after.
+- **B-1 (Low) — unsupported, unpinned base image.** Both Dockerfiles build
+  the runtime stage from `alpine:3.24.4` by digest, run `apk upgrade`, and
+  pin the Go builder by digest. The runtime package set is a named stage
+  (`runtime-base`) that CI builds and scans with Trivy (advisory: HIGH and
+  CRITICAL with a fix leave a yellow check, they do not block a release). A
+  CI check fails on any `FROM` without a digest. Locally, Trivy found 3 HIGH
+  and 1 MEDIUM OS advisories in an image built from the old Dockerfile and
+  none in the new package set.
+
+Still open, with the reason:
+
+- **A10 — Alpine's CSP build.** D-4 keeps `'unsafe-eval'` because the
+  standard Alpine build evaluates every `x-*` expression with the Function
+  constructor; dropping it means declaring every component instead of using
+  string expressions. Unchanged, still deferred. It does not admit inline
+  script, inline handlers or `javascript:` URLs.
+- **X-2, deployment half — Dash on its own hostname behind TLS.** The code
+  can only scope the cookie once Dash is reached at a name no other app
+  uses; until then the browser still sends the plain-HTTP cookie to every
+  app on the same address. Operator work (README, "Run Dash on its own
+  hostname"). The audit's post-quantum transport note (I-3) is the same
+  work.
+- **Bootstrap credential in deploy files (D-3).** Dash ignores
+  `TEPLOY_DASH_PASSWORD` once `users.json` exists, so this is an operator
+  step: change the password in Settings and remove the variable from the
+  deploy file. Nothing to change in code.
+- **The container runs as root (I-2).** Same as R64 below: needs a planned
+  ownership migration of existing volumes and a scoped deploy user on the
+  hosts.
+- **The bundled CLI's `x/crypto/openpgp`.** That is teploy-cli's code; Dash
+  itself imports only `bcrypt` and `ssh` from x/crypto. Belongs in the
+  teploy-cli queue.
+- **MCP tokens have no expiry unless one is chosen.** The audit noted it
+  beside D-2. A default would silently expire tokens that long-running
+  automations minted without one, so it needs a product decision rather than
+  a fix in passing.
+- **GitHub Actions are pinned by major tag** (`@v4`, `@v5`, `docker/*@v3`;
+  the new `aquasecurity/trivy-action@0.36.0` by full version, not digest).
+  A50/A60 residual, unchanged.
+- **The new `image-scan` job has not run on GitHub yet.** Its build step and
+  the digest check were run locally; the Trivy step only by hand (the same
+  image and inputs through the Trivy container). The first pull request run
+  is its real test.
+
 ## 2026-11-30 Release 2 / lane 2.2 — MCP token expiry, server/app scope, legacy `reveal.secrets` notice
 
 Branch `feat/token-expiry-scope` (plan `_internal/PRODUCT_API_MCP_PLAN.md`,

@@ -64,6 +64,30 @@ exposing the container directly; a dedicated SSH identity plus a pre-provisioned
 known_hosts (`-v ./known_hosts:/root/.ssh/known_hosts:ro`) is preferable to
 mounting a personal SSH directory.
 
+#### Run Dash on its own hostname
+
+Browsers scope cookies by host, not by port. If Dash is reached as
+`http://<address>:3456` and other web apps answer on the same address (any
+port), the browser sends Dash's session cookie to all of them, and any one of
+them can read it. Give Dash a hostname no other app uses and serve it over
+HTTPS:
+
+- a reverse proxy with TLS (Caddy, nginx) on a name such as
+  `dash.example.com`, or Tailscale Serve on a MagicDNS name such as
+  `dash.<tailnet>.ts.net`;
+- set `TEPLOY_DASH_TRUSTED_PROXY` to the proxy's address as Dash sees it, so
+  Dash honours the proxy's `X-Forwarded-Proto: https`;
+- bind Dash's own port to loopback (`-p 127.0.0.1:3456:3456`) so the
+  plain-HTTP address is not reachable around the proxy.
+
+Over HTTPS the session cookie is named `__Host-teploy_dash_session`: the
+browser then enforces `Secure`, `Path=/` and no `Domain`, so it is never sent
+over plain HTTP and is bound to that one host. Existing sessions carry over:
+the first HTTPS request with the old `teploy_dash_session` cookie moves the
+session to the new name without a new sign-in. Plain HTTP (localhost, a
+tailnet address) keeps working with the old cookie name; on a shared address
+it stays readable by the other apps there.
+
 ### Install script
 
 Downloads the installer from the latest release (not the mutable `main`
@@ -127,6 +151,14 @@ teploy-dash --deployments /opt/deployments              # custom CLI state dir
 teploy-dash --nucleus-url postgres://localhost:5432/teploy_dash   # use Nucleus
 teploy-dash --no-auth                                   # local dev only
 ```
+
+`--no-auth` is for a loopback listener, and it answers only to the Host names
+`localhost` (and `*.localhost`), `127.0.0.1` and `::1`. A page that uses DNS
+rebinding — its own domain resolving to your loopback address — would
+otherwise reach the unauthenticated API as if it were same-origin. Open it as
+`http://localhost:PORT`. To put another name in front of it (a reverse proxy,
+an `/etc/hosts` entry), list names in `TEPLOY_DASH_ALLOWED_HOSTS`; anything
+else gets `421 Misdirected Request`.
 
 ## First success
 
@@ -608,7 +640,7 @@ CI webhook, everything reconciles to the same files.
 | `--data` | `/var/teploy-dash` | Data dir for monitor history (file-store mode). |
 | `--deployments` | `/deployments` | Where the CLI writes per-app state files. |
 | `--nucleus-url` | _(empty)_ | Optional Nucleus / Postgres URL for monitor storage. Falls back to JSONL on connect failure. |
-| `--no-auth` | `false` | Disable authentication entirely. **Local dev only.** |
+| `--no-auth` | `false` | Disable authentication entirely. **Local dev only.** Answers only to loopback Host names (`localhost`, `127.0.0.1`, `::1`); see `TEPLOY_DASH_ALLOWED_HOSTS`. |
 | `--public-status` | `false` | Serve an unauthenticated public status page at `/status`. Off by default. |
 
 ## MCP (AI clients)
@@ -639,6 +671,8 @@ actions `teploy_deploy`, `teploy_rollback`, `teploy_restart`, `teploy_stop`,
 operation the dashboard's button does, attributed to the token),
 `teploy_lock`/`unlock`, `teploy_set_env`, `teploy_unset_env`. Tokens are
 256-bit secrets stored hashed in the dash data dir; revocation is immediate.
+A token never outlives the account that minted it, and never exceeds that
+account's capabilities (see **MCP tokens** under the capability matrix).
 
 **Retrying a write.** The tools that queue an operation — deploy, rollback,
 restart, stop, start, maintenance on/off — take an optional
@@ -688,6 +722,7 @@ return 404.
 | `TEPLOY_DASH_PASSWORD` | _(optional)_ | Bootstrap password. If set, credentials are taken from this env var. If absent and no `users.json` exists, the first run shows the setup page to create an account. |
 | `TEPLOY_DASH_PUBLIC_STATUS` | _(off)_ | Set to `1`/`true` to enable the public `/status` page (same as `--public-status`). |
 | `TEPLOY_DASH_TRUSTED_PROXY` | _(none)_ | Comma-separated proxy IPs/CIDRs. When set, the real client IP is read from `X-Forwarded-For` (for rate-limiting) and `X-Forwarded-Proto` is trusted for the secure-cookie flag. Set this when running behind Caddy/nginx. |
+| `TEPLOY_DASH_ALLOWED_HOSTS` | _(none)_ | Comma-separated extra Host names (a port is optional and ignored) the dashboard answers to. With `--no-auth` the check is always on and `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` are always allowed, so a DNS-rebinding page cannot drive the unauthenticated API. With authentication on, setting this variable turns the same check on for every request (pre-auth routes included); unset, Dash answers to whatever name it was reached by. Other names get `421 Misdirected Request`. |
 | `TEPLOY_DASH_OPERATION_JOURNAL_BYTES` | `4194304` | Per-operation event-journal cap in bytes. When crossed, the journal is compacted to the retained tail (oldest events dropped, marked as a gap on replay). |
 | `TEPLOY_DASH_OPERATION_HISTORY_DAYS` | `30` | Retention age for finished operations: records and event journals older than this are deleted at startup. `0` keeps the default; set a huge value to effectively disable. |
 | `TEPLOY_DASH_MAX_OPERATIONS` | `5000` | Maximum retained operation records (oldest finished operations are removed first, live ones are never removed). |
@@ -944,6 +979,11 @@ in-scope targets (returning not-found for out-of-scope targets and never
 replaying out-of-scope operations). Minting and revoking a
 token is audited (including expiry and scope on mint), and a token records the
 account that minted it, so its writes can be traced to who delegated them.
+A token is also bound to that account: it can only be minted with
+capabilities the account holds, and every MCP request re-checks it against
+the account. Deleting the account revokes its tokens; changing its role or
+capabilities revokes the ones it can no longer back (an SSO role change
+reaches Dash at the account's next sign-in, which is when those tokens go).
 Existing tokens without an expiry keep working and are labelled `no expiry`.
 Tokens minted before
 the matrix (no recorded set) derive one from their read-only flag: a full

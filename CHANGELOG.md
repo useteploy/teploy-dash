@@ -4,6 +4,46 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.38] - 2026-12-16
+
+### Security
+
+Fixes from the December 2026 infrastructure audit (`AUDIT_OPEN.md`, "2026-12-15
+infrastructure security audit").
+
+- **Product-switcher links are http(s) only.** A `dashboard_url` or
+  `ingest_url` read from a fleet container's `/.well-known/teploy.json` — and
+  every `TEPLOY_NAV_*_URL` — must be an absolute http(s) URL without
+  credentials. It is checked when the document is stored, again when the link
+  is rendered, and once more in the page; the document's other fields are
+  bounded text.
+- **Script-restricting Content-Security-Policy.** `script-src 'self'` plus a
+  hash for each inline script the binary ships; inline handlers and
+  `javascript:` URLs are blocked. `'unsafe-eval'` stays for the standard
+  Alpine build (`AUDIT_OPEN.md` A10).
+- **MCP tokens are bound to the account that minted them.** A token can only
+  be minted with capabilities the account holds, and every MCP request
+  re-checks the account: deleting it revokes its tokens, and a role or
+  capability change revokes the ones it can no longer back. An SSO role
+  changes at the identity provider, so that revocation happens at the
+  account's next sign-in, and "Revoke sessions" on an SSO identity revokes
+  its tokens too.
+- **`__Host-` session cookie over HTTPS.** Over TLS (directly, or behind a
+  trusted proxy) the session cookie is `__Host-teploy_dash_session`; over
+  plain HTTP it keeps its old name, and existing sessions move across on
+  their next HTTPS request. Cookies are scoped by host, not port: run Dash on
+  a hostname no other app uses (README, "Run Dash on its own hostname").
+- **`--no-auth` answers only to loopback Host names** (`localhost`,
+  `*.localhost`, `127.0.0.0/8`, `::1`, plus `TEPLOY_DASH_ALLOWED_HOSTS`), so
+  a DNS-rebinding page cannot drive an unauthenticated dashboard. With
+  authentication on, the same check runs when that variable is set.
+- **Runtime image:** `alpine:3.24.4` and the Go builder pinned by digest,
+  `apk upgrade` in the runtime stage (3.21 is past its support window). CI
+  fails on a `FROM` without a digest and scans the runtime package set with
+  Trivy (advisory).
+- **Dependencies:** x/net v0.65.0, x/crypto v0.62.0, x/oauth2 v0.38.0.
+  govulncheck reports nothing at any level (11 module-level advisories
+  cleared).
 ## [0.1.37] - 2026-12-14
 
 ### Security

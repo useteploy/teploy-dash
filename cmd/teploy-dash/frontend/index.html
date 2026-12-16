@@ -23,7 +23,7 @@
   <!-- Product switcher. The current product is always named, so you can tell
        which dashboard you are in; it only becomes a dropdown once a sibling
        is reachable. -->
-  <div class="product-switcher" x-data="{ open:false, current:'dash', apps:[], get siblings(){ return this.apps.filter(a=>a.url) }, get label(){ return (this.apps.find(a=>a.key===this.current)||{}).label || 'Dash' }, async init(){ try{ const r=await fetch('/api/nav'); if(r.ok){ const d=await r.json(); this.apps=d.apps||[]; this.current=d.current||'dash'; } }catch(e){} } }" @click.outside="open=false">
+  <div class="product-switcher" x-data="{ open:false, current:'dash', apps:[], get siblings(){ return this.apps.filter(a=>safeHttpURL(a.url)) }, get label(){ return (this.apps.find(a=>a.key===this.current)||{}).label || 'Dash' }, async init(){ try{ const r=await fetch('/api/nav'); if(r.ok){ const d=await r.json(); this.apps=d.apps||[]; this.current=d.current||'dash'; } }catch(e){} } }" @click.outside="open=false">
     <button class="ps-btn" :class="{ 'ps-static': siblings.length===0 }" @click="if(siblings.length) open=!open"
             :aria-haspopup="siblings.length>0" :aria-expanded="open"
             :title="siblings.length ? 'Switch dashboard' : null">
@@ -33,7 +33,7 @@
     <div class="ps-menu" x-show="open" x-transition.opacity x-cloak>
       <!-- Only the other dashboards: the chip already names the current one. -->
       <template x-for="a in siblings" :key="a.key">
-        <a class="ps-item" :href="a.url" x-text="a.label"></a>
+        <a class="ps-item" :href="safeHttpURL(a.url)" x-text="a.label"></a>
       </template>
     </div>
   </div>
@@ -1232,7 +1232,7 @@
                   <h3 x-text="settings.home === 'repo' ? 'Settings are edited in the app\'s repository' : 'Settings are edited elsewhere (' + settings.home + ')'"></h3>
                   <p class="card-meta" x-show="settings.home === 'repo'">This app deploys from a <span class="mono">teploy.yml</span> kept in its repository, so changes to its settings are commits there.</p>
                   <p class="card-meta" x-show="settings.repository">
-                    Edit it in <a class="mono" :href="settings.repository" target="_blank" rel="noopener" x-text="settings.repository"></a>
+                    Edit it in <a class="mono" :href="safeHttpURL(settings.repository)" target="_blank" rel="noopener" x-text="settings.repository"></a>
                   </p>
                 </div>
               </template>
@@ -4225,7 +4225,7 @@
                   </p>
                   <p class="text-muted" style="margin: 0 0 8px 0; font-size: 13px;">
                     Per-app telemetry is opt-in, one app at a time, always shown as a plan first.
-                    <a x-show="observeConnection.dashboard_url" :href="observeConnection.dashboard_url" target="_blank" rel="noopener">Open Observe</a>
+                    <a x-show="safeHttpURL(observeConnection.dashboard_url)" :href="safeHttpURL(observeConnection.dashboard_url)" target="_blank" rel="noopener">Open Observe</a>
                   </p>
 
                   <!-- Opted-in apps -->
@@ -4395,8 +4395,8 @@
                       </td>
                       <td>
                         <div x-text="probeHint(c)"></div>
-                        <div class="text-muted mono" style="font-size: 12px;" x-show="c.doc && c.doc.dashboard_url"><a :href="c.doc ? c.doc.dashboard_url : null" target="_blank" rel="noopener" x-text="c.doc ? c.doc.dashboard_url : ''"></a></div>
-                        <div class="text-muted" x-show="c.base_url && (!c.doc || !c.doc.dashboard_url)"><a :href="c.base_url" target="_blank" rel="noopener" x-text="c.base_url"></a></div>
+                        <div class="text-muted mono" style="font-size: 12px;" x-show="c.doc && safeHttpURL(c.doc.dashboard_url)"><a :href="c.doc ? safeHttpURL(c.doc.dashboard_url) : null" target="_blank" rel="noopener" x-text="c.doc ? c.doc.dashboard_url : ''"></a></div>
+                        <div class="text-muted" x-show="c.base_url && (!c.doc || !safeHttpURL(c.doc.dashboard_url))"><a :href="safeHttpURL(c.base_url)" target="_blank" rel="noopener" x-text="c.base_url"></a></div>
                       </td>
                     </tr>
                   </template>

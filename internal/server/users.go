@@ -425,6 +425,26 @@ func (g *authGate) upsertOIDCPrincipal(subject, username, email, role string) (e
 	return epoch, liveRole, nil
 }
 
+// signInOIDCPrincipal records an SSO sign-in (upsertOIDCPrincipal). When it
+// changed an existing principal's role — the identity provider is
+// authoritative for the role, so a change arrives with the next sign-in —
+// onSSORoleChanged is told, so dash retires what the old role granted (the
+// principal's MCP tokens that the new role no longer covers, audit D-2). It
+// runs after the row is persisted and outside credMu.
+func (g *authGate) signInOIDCPrincipal(subject, username, email, role string) (epoch uint64, liveRole string, err error) {
+	g.credMu.RLock()
+	was := ""
+	if p := g.oidcPrincipals[subject]; p != nil {
+		was = normalizeRole(p.Role)
+	}
+	g.credMu.RUnlock()
+	epoch, liveRole, err = g.upsertOIDCPrincipal(subject, username, email, role)
+	if err == nil && was != "" && was != liveRole && g.onSSORoleChanged != nil {
+		g.onSSORoleChanged(subject, was, liveRole)
+	}
+	return epoch, liveRole, err
+}
+
 // revokePrincipalSessions bumps an external principal's epoch, retiring every
 // live session for that identity on its next request. Re-signing in mints a
 // fresh session against the new epoch; it cannot resurrect the old ones.
@@ -977,6 +997,8 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.gate.deleteUserSessions(username)
+		// D-2: the account's MCP tokens go with it.
+		s.revokeCreatorMCPTokens(requestActor(r), mcpCreatorLocal, username, nil, "the creating account was deleted")
 		writeData(w, map[string]bool{"ok": true})
 
 	case r.Method == http.MethodPut && sub == "":
@@ -1009,6 +1031,7 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			s.revokeCreatorMCPTokens(requestActor(r), mcpCreatorLocal, username, s.gate.liveLocalCapabilities(username), "the creating account's capabilities changed")
 			writeData(w, map[string]bool{"ok": true})
 			return
 		}
@@ -1019,6 +1042,7 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 		// Force the user to re-authenticate so their new role takes effect in a
 		// fresh session rather than lingering at the old privilege.
 		s.gate.deleteUserSessions(username)
+		s.revokeCreatorMCPTokens(requestActor(r), mcpCreatorLocal, username, s.gate.liveLocalCapabilities(username), "the creating account's role changed")
 		writeData(w, map[string]bool{"ok": true})
 
 	case r.Method == http.MethodPost && sub == "narrow-to-preset":
@@ -1034,6 +1058,7 @@ func (s *Server) handleUserAction(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		s.revokeCreatorMCPTokens(requestActor(r), mcpCreatorLocal, username, s.gate.liveLocalCapabilities(username), "the creating account was narrowed to its preset")
 		writeData(w, map[string]bool{"ok": true})
 
 	case r.Method == http.MethodPost && sub == "password":
@@ -1121,5 +1146,8 @@ func (s *Server) handleSSORevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.gate.deleteUserSessions(body.Subject)
+	// Audit D-2: an SSO principal is never deleted, so "revoke sessions" is
+	// how an admin cuts someone off; their MCP tokens go with the sessions.
+	s.revokeCreatorMCPTokens(requestActor(r), mcpCreatorSSO, body.Subject, nil, "the creating identity's sessions were revoked")
 	writeData(w, map[string]bool{"ok": true})
 }
