@@ -39,7 +39,7 @@ jobs:
             | sed -E 's/.*[[:space:]]AS[[:space:]]+//' | sort -u | paste -sd'|' -)"
           unpinned="$(grep -HnE '^FROM[[:space:]]' Dockerfile Dockerfile.goreleaser \
             | grep -vE '@sha256:[0-9a-f]{64}([[:space:]]|$)' \
-            | grep -vE "^[^:]+:[0-9]+:FROM[[:space:]]+(${stages})([[:space:]]|$)" || true)"
+            | { if [ -n "$stages" ]; then grep -vE "^[^:]+:[0-9]+:FROM[[:space:]]+(${stages})([[:space:]]|$)"; else cat; fi; } || true)"
           if [ -n "$unpinned" ]; then
             echo "Base images without a digest pin:"; echo "$unpinned"; exit 1
           else
@@ -56,12 +56,15 @@ jobs:
   image-scan:
     runs-on: ubuntu-latest
     continue-on-error: true
+    # release.yml reuses this workflow with write scopes; the scan needs none.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: Build the runtime base
         run: docker build --target runtime-base -f Dockerfile.goreleaser -t dash-runtime-base .
       - name: Scan the runtime base for OS vulnerabilities
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: dash-runtime-base
           scanners: vuln

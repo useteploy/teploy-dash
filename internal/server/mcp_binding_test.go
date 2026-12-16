@@ -359,3 +359,29 @@ func TestMCPTokensRevokedOnCapabilityNarrowing(t *testing.T) {
 		t.Fatal("read token was revoked by the narrowing to preset")
 	}
 }
+
+// An SSO principal is never deleted, so "revoke sessions" is how an admin
+// cuts an identity off: its MCP tokens must die with its sessions (D-2).
+func TestMCPTokensRevokedWithSSOSessions(t *testing.T) {
+	s := newCapsServer(t, t.TempDir())
+	seedPresetUsers(t, s)
+	sub := oidcSubjectID("https://idp.example", "u-leaver")
+	epoch := mintSSO(t, s, sub, "lee", RoleAdmin)
+	rec, tok := mintAsSSO(t, s, sub, "lee", RoleAdmin, epoch, `{"name":"deployer","capabilities":["view.metadata","execute.deploy"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sso mint: %d %s", rec.Code, rec.Body.String())
+	}
+	body, _ := json.Marshal(map[string]string{"subject": sub})
+	req := httptest.NewRequest(http.MethodPost, "/api/sso/revoke", strings.NewReader(string(body)))
+	w := httptest.NewRecorder()
+	s.handleSSORevoke(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sso revoke: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := s.mcpTokens.Lookup(tok.ID); ok {
+		t.Fatal("MCP token survived revoking its SSO creator's sessions")
+	}
+	if got := mcpStatus(t, s, tok.Token); got != http.StatusUnauthorized {
+		t.Fatalf("token after sso revoke: status %d, want 401", got)
+	}
+}

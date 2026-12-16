@@ -112,7 +112,7 @@ func guardHost(next http.Handler, policy *hostPolicy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !policy.allows(r.Host) {
 			http.Error(w, "misdirected request: this dashboard does not answer to that Host name "+
-				"(without --no-auth it accepts only localhost, 127.0.0.1 and ::1, plus names listed in "+
+				"(with --no-auth it accepts only localhost, 127.0.0.1 and ::1, plus names listed in "+
 				AllowedHostsEnv+")", http.StatusMisdirectedRequest)
 			return
 		}

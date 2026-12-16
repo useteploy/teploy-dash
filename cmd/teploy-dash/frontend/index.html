@@ -1232,7 +1232,7 @@
                   <h3 x-text="settings.home === 'repo' ? 'Settings are edited in the app\'s repository' : 'Settings are edited elsewhere (' + settings.home + ')'"></h3>
                   <p class="card-meta" x-show="settings.home === 'repo'">This app deploys from a <span class="mono">teploy.yml</span> kept in its repository, so changes to its settings are commits there.</p>
                   <p class="card-meta" x-show="settings.repository">
-                    Edit it in <a class="mono" :href="settings.repository" target="_blank" rel="noopener" x-text="settings.repository"></a>
+                    Edit it in <a class="mono" :href="safeHttpURL(settings.repository)" target="_blank" rel="noopener" x-text="settings.repository"></a>
                   </p>
                 </div>
               </template>

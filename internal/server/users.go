@@ -1146,5 +1146,8 @@ func (s *Server) handleSSORevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.gate.deleteUserSessions(body.Subject)
+	// Audit D-2: an SSO principal is never deleted, so "revoke sessions" is
+	// how an admin cuts someone off; their MCP tokens go with the sessions.
+	s.revokeCreatorMCPTokens(requestActor(r), mcpCreatorSSO, body.Subject, nil, "the creating identity's sessions were revoked")
 	writeData(w, map[string]bool{"ok": true})
 }
