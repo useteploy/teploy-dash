@@ -4,6 +4,8 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+## [0.1.39] - 2026-12-20
+
 ### Security
 
 - **Releases are dual-signed, and the installer refuses one that does not
