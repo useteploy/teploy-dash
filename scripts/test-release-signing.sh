@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Release dry run with throwaway keys: gate, sign, co-sign and verify the
 # archives of a GoReleaser snapshot build exactly as release.yml and
-# scripts/offline-cosign.sh do, then render the Homebrew formula.
+# scripts/offline-cosign.sh do, then render the Homebrew formula and, with
+# --image, build the linux/amd64 image from the verified binary as promote
+# does (needs TEPLOY_CLI_VERSION and TEPLOY_CLI_SHA256_AMD64).
 #
 #   goreleaser release --snapshot --clean --skip=publish,announce
-#   scripts/test-release-signing.sh dist
+#   scripts/test-release-signing.sh dist [--image]
 set -euo pipefail
 dist=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
@@ -37,4 +39,14 @@ if "$tmp/verify" "${metadata[@]}" --mldsa65-sig "$dist/manifest.ed25519.sig" --a
 fi
 bash scripts/render-homebrew.sh "$tag" "$tmp/verified.txt" "$tmp/teploy-dash.rb"
 if command -v ruby >/dev/null 2>&1; then ruby -c "$tmp/teploy-dash.rb" >/dev/null; fi
+if [[ "${2:-}" == --image ]]; then
+    mkdir "$tmp/image"
+    tar -xzf "$dist/$archive" -C "$tmp/image" teploy-dash
+    docker buildx build --load --platform linux/amd64 -f Dockerfile.goreleaser \
+        --build-arg "TEPLOY_VERSION=${TEPLOY_CLI_VERSION:?}" --build-arg "TEPLOY_SHA256=${TEPLOY_CLI_SHA256_AMD64:?}" \
+        -t teploy-dash:dry-run "$tmp/image"
+    [[ "$(docker run --rm --entrypoint sha256sum teploy-dash:dry-run /usr/local/bin/teploy-dash | cut -d' ' -f1)" == \
+       "$(sha256sum "$tmp/image/teploy-dash" | cut -d' ' -f1)" ]]
+    docker run --rm teploy-dash:dry-run --help >/dev/null
+fi
 echo "release dry run for $tag: OK"

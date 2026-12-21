@@ -91,7 +91,8 @@ jobs:
 
   # The release pipeline end to end with throwaway keys: a GoReleaser
   # snapshot build, gated, signed, co-signed and verified as release.yml and
-  # scripts/offline-cosign.sh do. Nothing is published.
+  # scripts/offline-cosign.sh do, and the amd64 image built from the verified
+  # binary as promote does. Nothing is published.
   release-dry-run:
     runs-on: ubuntu-latest
     permissions:
@@ -108,7 +109,10 @@ jobs:
           distribution: goreleaser
           version: '~> v2'
           args: release --snapshot --clean --skip=publish,announce
-      - run: bash scripts/test-release-signing.sh dist
+      - run: bash scripts/test-release-signing.sh dist --image
+        env:
+          TEPLOY_CLI_VERSION: ${{ vars.TEPLOY_CLI_VERSION }}
+          TEPLOY_CLI_SHA256_AMD64: ${{ vars.TEPLOY_CLI_SHA256_AMD64 }}
 
   go:
     runs-on: ubuntu-latest
