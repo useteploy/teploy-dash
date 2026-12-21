@@ -96,10 +96,14 @@ jobs:
           cp scripts/install.sh dist/install.sh
           "$RUNNER_TEMP/teploy-dash-release" gate "$TAG" dist > dist/gate.json
           "$RUNNER_TEMP/teploy-dash-release" assemble "$RUNNER_TEMP/root.json" "$TAG" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" dist "$key"
+          {
+            echo "Dual-signed (Ed25519 + ML-DSA-65); see \"Verifying a release\" in README.md."
+            echo
+            if [ -f dist/CHANGELOG.md ]; then cat dist/CHANGELOG.md; fi
+          } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" dist/teploy-dash_*.tar.gz dist/checksums.txt dist/install.sh \
             dist/manifest.json dist/manifest.ed25519.sig dist/gate.json \
-            --draft --verify-tag --target "$GITHUB_SHA" --title "$TAG" \
-            --notes "teploy-dash $TAG. Dual-signed (Ed25519 + ML-DSA-65); see README.md to verify."
+            --draft --verify-tag --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
           echo "Draft staged. Co-sign offline: scripts/offline-cosign.sh $TAG internal/releasesign/roots/stable.json <offline.seed>" >> "$GITHUB_STEP_SUMMARY"
           echo "manifest.json sha256: $(sha256sum dist/manifest.json | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
           echo "gate.json sha256: $(sha256sum dist/gate.json | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"

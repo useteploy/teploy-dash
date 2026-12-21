@@ -9,8 +9,6 @@
 // channel and the Windows archive checks Dash does not need.
 package releasesign
 
-import "strings"
-
 const (
 	Product         = "teploy-dash"
 	ManifestSchema  = "teploy-dash-manifest/v1"
@@ -48,8 +46,4 @@ func targets(version string) []Target {
 		}
 	}
 	return append(result, Target{Filename: ChecksumsFile}, Target{Filename: InstallScript})
-}
-
-func isArchive(name string) bool {
-	return strings.HasSuffix(name, ".tar.gz")
 }
