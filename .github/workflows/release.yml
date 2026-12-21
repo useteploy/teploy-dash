@@ -1,32 +1,156 @@
 name: Release
 
+# Dual-signed releases (Ed25519 + ML-DSA-65), the same scheme as teploy-cli.
+# See "Releasing" in README.md.
+#
+# 1. Pushing a vX.Y.Z tag runs CI on the exact commit. `prepare` waits for
+#    approval of the `dash-release` environment, builds once with
+#    GoReleaser, gates the exact archives and publishes a DRAFT release
+#    whose manifest.json is signed by the online Ed25519 publisher key.
+# 2. The maintainer co-signs the draft's manifest offline with the
+#    ML-DSA-65 seed (scripts/offline-cosign.sh), which prints step 3.
+# 3. Dispatching this workflow with the tag and the base64 signature
+#    (`promote`, same environment) verifies both signatures over the exact
+#    assets, publishes the release as latest, re-verifies the published
+#    assets, then builds the GHCR images from the verified Linux binaries
+#    and renders the Homebrew formula from the verified hashes.
+#
+# Nothing is published (release, images, formula) before step 3.
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to promote (vX.Y.Z)
+        required: true
+      signature:
+        description: Base64 raw offline ML-DSA-65 signature over the draft manifest
+        required: true
 
+concurrency:
+  group: teploy-dash-release
+  cancel-in-progress: false
+
+# Read-only by default; only the signing jobs escalate.
 permissions:
-  contents: write
-  packages: write
-
-# Frontend is committed at cmd/teploy-dash/frontend/ and embedded by
-# //go:embed at build time, so goreleaser doesn't need a Node toolchain.
+  contents: read
 
 jobs:
   # Run the exact CI a PR runs before cutting a release (audit A50).
-  validate:
+  verify:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
-  goreleaser:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: validate
+
+  prepare:
+    if: github.event_name == 'push'
+    needs: verify
     runs-on: ubuntu-latest
+    environment: dash-release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.5'
+      - name: Validate tag and provision tools
+        env:
+          ROOT_JSON: ${{ vars.DASH_ROOT_JSON }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          printf '%s' "$ROOT_JSON" > "$RUNNER_TEMP/root.json"
+          # The environment's root must be the root the installer pins.
+          cmp "$RUNNER_TEMP/root.json" internal/releasesign/roots/stable.json
+          go build -o "$RUNNER_TEMP/teploy-dash-release" ./cmd/teploy-dash-release
+          go build -o "$RUNNER_TEMP/teploy-dash-verify" ./cmd/teploy-dash-verify
+      - name: Refuse an existing release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists" >&2
+            exit 1
+          fi
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          # Build and checksum only; this job publishes a draft itself.
+          args: release --clean --skip=publish,announce
+      - name: Gate exact archives and publish publisher-signed draft
+        env:
+          ED_KEY: ${{ secrets.DASH_ED25519_PKCS8_BASE64 }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ED_KEY" | base64 --decode > "$key"
+          unset ED_KEY
+          # The installer is a signed asset; checksums.txt already lists it.
+          cp scripts/install.sh dist/install.sh
+          "$RUNNER_TEMP/teploy-dash-release" gate "$TAG" dist > dist/gate.json
+          "$RUNNER_TEMP/teploy-dash-release" assemble "$RUNNER_TEMP/root.json" "$TAG" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" dist "$key"
+          gh release create "$TAG" dist/teploy-dash_*.tar.gz dist/checksums.txt dist/install.sh \
+            dist/manifest.json dist/manifest.ed25519.sig dist/gate.json \
+            --draft --verify-tag --target "$GITHUB_SHA" --title "$TAG" \
+            --notes "teploy-dash $TAG. Dual-signed (Ed25519 + ML-DSA-65); see README.md to verify."
+          echo "Draft staged. Co-sign offline: scripts/offline-cosign.sh $TAG internal/releasesign/roots/stable.json <offline.seed>" >> "$GITHUB_STEP_SUMMARY"
+          echo "manifest.json sha256: $(sha256sum dist/manifest.json | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "gate.json sha256: $(sha256sum dist/gate.json | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: dash-release
+    permissions:
+      contents: write
+      packages: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - name: Validate tag and provision tools
+        env:
+          ROOT_JSON: ${{ vars.DASH_ROOT_JSON }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          printf '%s' "$ROOT_JSON" > "$RUNNER_TEMP/root.json"
+          cmp "$RUNNER_TEMP/root.json" internal/releasesign/roots/stable.json
+          go build -o "$RUNNER_TEMP/teploy-dash-release" ./cmd/teploy-dash-release
+          go build -o "$RUNNER_TEMP/teploy-dash-verify" ./cmd/teploy-dash-verify
+      - name: Verify complete draft and publish release
+        env:
+          SIGNATURE: ${{ inputs.signature }}
+        run: |
+          state=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '[.isDraft,.isPrerelease] | @tsv')
+          case "$state" in
+            $'false\tfalse') exit 0 ;; # Retry distribution from a published release.
+            $'true\tfalse') ;;
+            *) echo "Expected a draft release" >&2; exit 1 ;;
+          esac
+          printf '%s' "$SIGNATURE" | base64 --decode > "$RUNNER_TEMP/manifest.mldsa65.sig"
+          [[ "$(wc -c < "$RUNNER_TEMP/manifest.mldsa65.sig")" -eq 3309 ]]
+          gh release upload "$TAG" "$RUNNER_TEMP/manifest.mldsa65.sig" --clobber
+          bash scripts/verify-release.sh draft
+          gh release edit "$TAG" --draft=false --latest
+      - name: Download and verify the published release
+        run: bash scripts/verify-release.sh published
+
+      # Images are built from the verified Linux binaries, never rebuilt
+      # from source, and pushed only after the release verified.
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
@@ -37,14 +161,51 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: '~> v2'
-          args: release --clean
+      - name: Build and push images from the verified binaries
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEPLOY_CLI_VERSION: ${{ vars.TEPLOY_CLI_VERSION }}
           TEPLOY_CLI_SHA256_AMD64: ${{ vars.TEPLOY_CLI_SHA256_AMD64 }}
           TEPLOY_CLI_SHA256_ARM64: ${{ vars.TEPLOY_CLI_SHA256_ARM64 }}
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          version=${TAG#v}
+          image=ghcr.io/useteploy/teploy-dash
+          revision=$(jq -er .source_revision "$RUNNER_TEMP/published/manifest.json")
+          for arch in amd64 arm64; do
+            case $arch in
+              amd64) archive_arch=x86_64 cli_sha=$TEPLOY_CLI_SHA256_AMD64 ;;
+              arm64) archive_arch=arm64 cli_sha=$TEPLOY_CLI_SHA256_ARM64 ;;
+            esac
+            context="$RUNNER_TEMP/image-$arch"
+            mkdir "$context"
+            tar -xzf "$RUNNER_TEMP/published/teploy-dash_${version}_linux_${archive_arch}.tar.gz" -C "$context" teploy-dash
+            docker buildx build --platform "linux/$arch" --provenance=false -f Dockerfile.goreleaser \
+              --build-arg "TEPLOY_VERSION=$TEPLOY_CLI_VERSION" --build-arg "TEPLOY_SHA256=$cli_sha" \
+              --label org.opencontainers.image.title=teploy-dash \
+              --label "org.opencontainers.image.version=$version" \
+              --label "org.opencontainers.image.revision=$revision" \
+              --label org.opencontainers.image.source=https://github.com/useteploy/teploy-dash \
+              --label org.opencontainers.image.licenses=AGPL-3.0-or-later \
+              -t "$image:$version-$arch" -t "$image:latest-$arch" --push "$context"
+          done
+          docker buildx imagetools create -t "$image:$version" "$image:$version-amd64" "$image:$version-arm64"
+          docker buildx imagetools create -t "$image:latest" "$image:latest-amd64" "$image:latest-arm64"
+
+      - name: Check out the Homebrew tap
+        uses: actions/checkout@v4
+        with:
+          repository: useteploy/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: distribution/homebrew-tap
+      - name: Render and publish the Homebrew formula from the verified hashes
+        run: |
+          repo=distribution/homebrew-tap
+          bash scripts/render-homebrew.sh "$TAG" "$RUNNER_TEMP/published-verified.txt" "$repo/teploy-dash.rb"
+          ruby -c "$repo/teploy-dash.rb"
+          git -C "$repo" config user.name 'github-actions[bot]'
+          git -C "$repo" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$repo" add -- teploy-dash.rb
+          if ! git -C "$repo" diff --cached --quiet; then
+            git -C "$repo" commit -m "Update teploy-dash to $TAG"
+            git -C "$repo" pull --rebase
+            git -C "$repo" push
+          fi

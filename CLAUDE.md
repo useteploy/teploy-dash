@@ -86,10 +86,14 @@ teploy-dash/
 │   ├── heartbeat/heartbeat.go   Dash self-heartbeat pings
 │   ├── remote/remote.go         SSH-based fleet querying (ListApps per server)
 │   ├── ssh/client.go            SSH client wrapper used by remote/
-│   └── cli/delegate.go          shells out to `teploy` CLI
-├── scripts/install.sh           POSIX installer with optional systemd unit
-├── Dockerfile.goreleaser        runtime image used by goreleaser dockers block
-├── .goreleaser.yaml             linux+darwin binaries + GHCR multi-arch
+│   ├── cli/delegate.go          shells out to `teploy` CLI
+│   └── releasesign/             dual-signed release manifests (Ed25519 + ML-DSA-65)
+├── cmd/teploy-dash-release/     CI signer + offline co-signer (not shipped)
+├── cmd/teploy-dash-verify/      release verifier (not shipped)
+├── scripts/install.sh           POSIX installer: verifies signatures, optional systemd unit
+├── scripts/offline-cosign.sh    offline ML-DSA-65 co-signature of a draft release
+├── Dockerfile.goreleaser        runtime image; release.yml builds it from verified binaries
+├── .goreleaser.yaml             linux+darwin archives + checksums (publishing is release.yml's)
 ├── go.mod
 └── CLAUDE.md
 ```

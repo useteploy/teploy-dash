@@ -91,8 +91,8 @@ it stays readable by the other apps there.
 ### Install script
 
 Downloads the installer from the latest release (not the mutable `main`
-branch) and verifies its SHA-256 against the release's `checksums.txt`
-before executing it:
+branch) and checks it against the release's `checksums.txt` before running
+it:
 
 ```bash
 (
@@ -105,9 +105,57 @@ before executing it:
 )
 ```
 
+The installer then checks the release itself before it extracts anything
+(see [Verifying a release](#verifying-a-release)). It needs **OpenSSL 3.5 or
+newer** for the post-quantum signature: Debian 13, Ubuntu 25.10, Alpine 3.22
+and Homebrew's `openssl@3` have it; Ubuntu 24.04 and macOS's built-in
+LibreSSL do not. Without it the installer stops and installs nothing. Point it
+at a newer OpenSSL with `TEPLOY_DASH_OPENSSL=/path/to/openssl`, or build the
+verifier from source and use that instead:
+
+```bash
+go install github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@latest
+TEPLOY_DASH_VERIFIER="$(go env GOPATH)/bin/teploy-dash-verify" sh install.sh
+```
+
 On Linux the script also installs a `teploy-dash.service` systemd unit and
 generates a random admin password into `/etc/teploy-dash/teploy-dash.env`
 (printed on completion). Skip with `TEPLOY_DASH_NO_SERVICE=1`.
+
+### Verifying a release
+
+Every release after v0.1.38 is signed twice, the same way as the
+[teploy CLI](https://github.com/useteploy/teploy-cli):
+
+- `manifest.json` lists the size and SHA-256 of every release file (the four
+  archives, `checksums.txt` and `install.sh`) and names the release version
+  and the commit it was built from.
+- `manifest.ed25519.sig` is an Ed25519 signature over it, made by the release
+  workflow with a key only that workflow can use.
+- `manifest.mldsa65.sig` is an ML-DSA-65 (post-quantum) signature over it,
+  made by the maintainer offline. A release cannot be published without it.
+
+The public keys are pinned in `internal/releasesign/roots/stable.json` and,
+identically, in `scripts/install.sh`. A release verifies only if both
+signatures are valid under those keys, the manifest is for teploy-dash and for
+the tag you asked for, and `checksums.txt` and the archive match the manifest.
+The installer refuses anything else, including v0.1.38 and older, which were
+not signed. Homebrew formulas and GHCR images are produced from the verified
+release files, after verification.
+
+To check a download by hand:
+
+```bash
+go run github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@latest \
+  --tag vX.Y.Z --manifest manifest.json \
+  --ed25519-sig manifest.ed25519.sig --mldsa65-sig manifest.mldsa65.sig \
+  --checksums checksums.txt --archive teploy-dash_X.Y.Z_linux_x86_64.tar.gz \
+  --allow-expired
+```
+
+It prints nothing and exits 0 when the release verifies. `--allow-expired`
+accepts a release more than seven days after it was signed, as the installer
+does.
 
 ### Build from source
 
@@ -1008,6 +1056,36 @@ teploy-dash (Go, ~17MB)  --- session-cookie auth middleware
    +--> uptime checks --(pgwire)--> Nucleus
                        \-(disk)----> JSONL files
 ```
+
+## Releasing
+
+Releases follow the teploy CLI's dual-signing flow (`.github/workflows/release.yml`):
+
+1. Update `CHANGELOG.md`, tag `vX.Y.Z` on reviewed `main` and push the tag to
+   both remotes. CI runs on the tagged commit, then the `prepare` job waits
+   for approval of the `dash-release` environment.
+2. Once approved, `prepare` builds the archives once, checks them, signs
+   `manifest.json` with the Ed25519 publisher key and creates a **draft**
+   release.
+3. Within seven days, on a trusted machine with a reviewed checkout of the
+   tag, co-sign offline with the ML-DSA-65 seed (the same offline key as the
+   teploy CLI):
+
+   ```bash
+   scripts/offline-cosign.sh vX.Y.Z internal/releasesign/roots/stable.json /path/to/offline.seed
+   ```
+
+   It downloads the draft, checks every file and the publisher signature,
+   shows what it is about to sign, and prints a `gh workflow run release.yml
+   ... -f signature=...` command.
+4. Run that command and approve the `dash-release` environment again.
+   `promote` checks both signatures over the draft's files, publishes the
+   release as latest, checks the published files again, then pushes the GHCR
+   images (built from the verified Linux binaries) and the Homebrew formula
+   (from the verified hashes).
+
+If a step after publishing fails, run the same promote command again: it
+skips publishing and retries the images and formula.
 
 ## License
 

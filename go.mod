@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	filippo.io/age v1.4.0
+	github.com/cloudflare/circl v1.6.5
 	github.com/coreos/go-oidc/v3 v3.11.0
 	github.com/jackc/pgx/v5 v5.9.2
 	golang.org/x/crypto v0.62.0

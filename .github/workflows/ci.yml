@@ -73,6 +73,43 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
 
+  # Release signing: scripts/install.sh checks both manifest signatures with
+  # OpenSSL, and ML-DSA-65 needs OpenSSL 3.5+, which ubuntu-latest lacks
+  # (there those tests skip). Run them in Alpine, whose sh is busybox.
+  install-script:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer signature checks (OpenSSL 3.5+, busybox sh)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
+            -e TEPLOY_DASH_REQUIRE_INSTALL_TEST=1 -e GOFLAGS=-buildvcs=false \
+            golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 \
+            sh -ec 'apk add --no-cache openssl >/dev/null && openssl version && go test -count=1 ./internal/releasesign/ ./cmd/teploy-dash-verify/'
+
+  # The release pipeline end to end with throwaway keys: a GoReleaser
+  # snapshot build, gated, signed, co-signed and verified as release.yml and
+  # scripts/offline-cosign.sh do. Nothing is published.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --snapshot --clean --skip=publish,announce
+      - run: bash scripts/test-release-signing.sh dist
+
   go:
     runs-on: ubuntu-latest
     # The template-consumer tests read the shipped catalog; locally they find
