@@ -110,11 +110,11 @@ jobs:
           version: v2.18.2
           args: release --snapshot --clean --skip=publish,announce
       - run: bash scripts/test-release-signing.sh dist --image
-      - name: Promote refuses releases older than the newest published one
-        run: bash scripts/test-check-promote-order.sh
         env:
           TEPLOY_CLI_VERSION: ${{ vars.TEPLOY_CLI_VERSION }}
           TEPLOY_CLI_SHA256_AMD64: ${{ vars.TEPLOY_CLI_SHA256_AMD64 }}
+      - name: Promote refuses releases older than the newest published one
+        run: bash scripts/test-check-promote-order.sh
 
   go:
     runs-on: ubuntu-latest

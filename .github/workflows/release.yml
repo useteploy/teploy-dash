@@ -151,6 +151,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALLOW_DOWNGRADE: ${{ inputs.allow_downgrade }}
         run: |
+          # Actions' default bash has no pipefail: without it a failed
+          # listing would reach the check as "no releases" and pass.
+          set -o pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
             bash scripts/check-promote-order.sh "$TAG" "$ALLOW_DOWNGRADE"
