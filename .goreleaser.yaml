@@ -2,9 +2,13 @@ version: 2
 
 project_name: teploy-dash
 
+# The signed binaries must be built from the tagged go.mod and go.sum exactly:
+# verify the module cache against go.sum and fail if anything rewrote them,
+# instead of running `go mod tidy` and building whatever it produces.
 before:
   hooks:
-    - go mod tidy
+    - go mod verify
+    - git diff --exit-code -- go.mod go.sum
 
 builds:
   - id: teploy-dash
@@ -36,10 +40,6 @@ checksum:
   extra_files:
     - glob: ./scripts/install.sh
 
-release:
-  extra_files:
-    - glob: ./scripts/install.sh
-
 snapshot:
   version_template: '{{ incpatch .Version }}-next'
 
@@ -51,75 +51,8 @@ changelog:
       - '^chore:'
       - '^test:'
 
-# NOTE (2026-05-30): goreleaser 2.x flags `brews:` as deprecated but does not
-# yet ship a 1:1 replacement (homebrew_casks rejects `install:`; no
-# homebrew_formulae key exists). Leaving as-is until goreleaser publishes a
-# clean migration target; release path still works (deprecation, not error).
-# Same situation in useteploy/teploy-cli/.goreleaser.yml.
-brews:
-  - name: teploy-dash
-    repository:
-      owner: useteploy
-      name: homebrew-tap
-      token: '{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}'
-    homepage: 'https://github.com/useteploy/teploy-dash'
-    description: 'Self-hosted dashboard with uptime monitoring for Teploy CLI deployments'
-    license: 'AGPL-3.0-or-later'
-    install: |
-      bin.install "teploy-dash"
-    test: |
-      system "#{bin}/teploy-dash", "--help"
-
-# Docker / GHCR multi-arch images. dash embeds its frontend via go:embed, so
-# the goreleaser-built binary is self-contained — the image just copies it in.
-#
-# NOTE (2026-05-30): goreleaser 2.x flags `dockers:` + `docker_manifests:` as
-# being phased out in favor of `dockers_v2:`. The v2 schema is incompatible
-# (different field set — no `use`, `image_templates`, `build_flag_templates`,
-# `goos`, `goarch`) so it's a full rewrite, not a rename. Deferred until v2
-# stabilizes; current config still works (deprecation, not error).
-dockers:
-  - id: teploy-dash-amd64
-    goos: linux
-    goarch: amd64
-    dockerfile: Dockerfile.goreleaser
-    use: buildx
-    image_templates:
-      - 'ghcr.io/useteploy/teploy-dash:{{ .Version }}-amd64'
-      - 'ghcr.io/useteploy/teploy-dash:latest-amd64'
-    build_flag_templates:
-      - '--platform=linux/amd64'
-      - '--build-arg=TEPLOY_VERSION={{ .Env.TEPLOY_CLI_VERSION }}'
-      - '--build-arg=TEPLOY_SHA256={{ .Env.TEPLOY_CLI_SHA256_AMD64 }}'
-      - '--label=org.opencontainers.image.title={{ .ProjectName }}'
-      - '--label=org.opencontainers.image.version={{ .Version }}'
-      - '--label=org.opencontainers.image.revision={{ .FullCommit }}'
-      - '--label=org.opencontainers.image.source=https://github.com/useteploy/teploy-dash'
-      - '--label=org.opencontainers.image.licenses=AGPL-3.0-or-later'
-  - id: teploy-dash-arm64
-    goos: linux
-    goarch: arm64
-    dockerfile: Dockerfile.goreleaser
-    use: buildx
-    image_templates:
-      - 'ghcr.io/useteploy/teploy-dash:{{ .Version }}-arm64'
-      - 'ghcr.io/useteploy/teploy-dash:latest-arm64'
-    build_flag_templates:
-      - '--platform=linux/arm64'
-      - '--build-arg=TEPLOY_VERSION={{ .Env.TEPLOY_CLI_VERSION }}'
-      - '--build-arg=TEPLOY_SHA256={{ .Env.TEPLOY_CLI_SHA256_ARM64 }}'
-      - '--label=org.opencontainers.image.title={{ .ProjectName }}'
-      - '--label=org.opencontainers.image.version={{ .Version }}'
-      - '--label=org.opencontainers.image.revision={{ .FullCommit }}'
-      - '--label=org.opencontainers.image.source=https://github.com/useteploy/teploy-dash'
-      - '--label=org.opencontainers.image.licenses=AGPL-3.0-or-later'
-
-docker_manifests:
-  - name_template: 'ghcr.io/useteploy/teploy-dash:{{ .Version }}'
-    image_templates:
-      - 'ghcr.io/useteploy/teploy-dash:{{ .Version }}-amd64'
-      - 'ghcr.io/useteploy/teploy-dash:{{ .Version }}-arm64'
-  - name_template: 'ghcr.io/useteploy/teploy-dash:latest'
-    image_templates:
-      - 'ghcr.io/useteploy/teploy-dash:latest-amd64'
-      - 'ghcr.io/useteploy/teploy-dash:latest-arm64'
+# Publishing is not GoReleaser's job. release.yml runs it with
+# --skip=publish,announce to build the archives and checksums.txt, signs them
+# into a draft release, and only after the offline co-signature publishes the
+# release, the GHCR images (built from the verified Linux binaries with
+# Dockerfile.goreleaser) and the Homebrew formula (scripts/render-homebrew.sh).

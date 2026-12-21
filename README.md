@@ -90,24 +90,93 @@ it stays readable by the other apps there.
 
 ### Install script
 
-Downloads the installer from the latest release (not the mutable `main`
-branch) and verifies its SHA-256 against the release's `checksums.txt`
-before executing it:
+`install.sh` is a release file, listed with its SHA-256 in the release's
+signed `manifest.json`. Check that signature before you run it. That takes
+`teploy-dash-verify`, built from source at a version you pin:
 
 ```bash
 (
   set -e
-  curl -fsSLO https://github.com/useteploy/teploy-dash/releases/latest/download/install.sh
-  curl -fsSLO https://github.com/useteploy/teploy-dash/releases/latest/download/checksums.txt
-  grep " install.sh\$" checksums.txt > checksum.txt
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksum.txt || exit 1; else shasum -a 256 -c checksum.txt || exit 1; fi
-  sh install.sh
+  tag=vX.Y.Z           # the release to install
+  verifier_tag=vA.B.C  # a signed release's verifier you trust (see below)
+  base=https://github.com/useteploy/teploy-dash/releases/download/$tag
+  for f in install.sh checksums.txt manifest.json manifest.ed25519.sig manifest.mldsa65.sig; do
+    curl -fsSLO "$base/$f"
+  done
+  GOBIN="$PWD" go install "github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@$verifier_tag"
+  ./teploy-dash-verify --tag "$tag" --manifest manifest.json \
+    --ed25519-sig manifest.ed25519.sig --mldsa65-sig manifest.mldsa65.sig \
+    --checksums checksums.txt --install-script install.sh --allow-expired
+  TEPLOY_DASH_VERSION="$tag" TEPLOY_DASH_VERIFIER="$PWD/teploy-dash-verify" sh install.sh
 )
 ```
+
+Replace `vX.Y.Z` with the release you want and `vA.B.C` with a version of
+the verifier you trust: one you have used or reviewed before. On a first
+install, the release you are installing is the usual choice; that proves its
+files were signed with the keys in its own source, not that the source is
+sound. Do not use `@latest`: it resolves
+to whatever was tagged most recently, which is exactly what someone able to
+push a bad release would control. A pinned version is fixed by Go's checksum
+database, and it carries the release keys it was built with, so an older
+verifier still checks newer releases (until the keys are rotated). Any
+signed release (after v0.1.38) has `--install-script`.
+
+`teploy-dash-verify` prints nothing and exits 0 when both signatures are
+valid under the pinned keys and `install.sh` and `checksums.txt` match the
+manifest. The installer then installs that same tag, and checks the
+signatures and the archive again before it extracts anything.
+
+Without Go, the installer can check signatures itself with **OpenSSL 3.5 or
+newer** (Debian 13, Ubuntu 25.10, Alpine 3.22 and Homebrew's `openssl@3` have
+it; Ubuntu 24.04 and macOS's built-in LibreSSL do not; point it at one with
+`TEPLOY_DASH_OPENSSL=/path/to/openssl`), but only the archive it downloads,
+not itself. Checking `install.sh` against the release's `checksums.txt`
+alone catches a corrupted download, not a malicious one: whoever could
+replace `install.sh` in a release could replace `checksums.txt` too. If you
+take that path, compare `install.sh`'s SHA-256 against the one in a
+`manifest.json` you have verified, or read the script before you run it.
+Without OpenSSL 3.5 or a verifier the installer stops and installs nothing.
 
 On Linux the script also installs a `teploy-dash.service` systemd unit and
 generates a random admin password into `/etc/teploy-dash/teploy-dash.env`
 (printed on completion). Skip with `TEPLOY_DASH_NO_SERVICE=1`.
+
+### Verifying a release
+
+Every release after v0.1.38 is signed twice, the same way as the
+[teploy CLI](https://github.com/useteploy/teploy-cli):
+
+- `manifest.json` lists the size and SHA-256 of every release file (the four
+  archives, `checksums.txt` and `install.sh`) and names the release version
+  and the commit it was built from.
+- `manifest.ed25519.sig` is an Ed25519 signature over it, made by the release
+  workflow with a key only that workflow can use.
+- `manifest.mldsa65.sig` is an ML-DSA-65 (post-quantum) signature over it,
+  made by the maintainer offline. A release cannot be published without it.
+
+The public keys are pinned in `internal/releasesign/roots/stable.json` and,
+identically, in `scripts/install.sh`. A release verifies only if both
+signatures are valid under those keys, the manifest is for teploy-dash and for
+the tag you asked for, and `checksums.txt` and the archive match the manifest.
+The installer refuses anything else, including v0.1.38 and older, which were
+not signed. Homebrew formulas and GHCR images are produced from the verified
+release files, after verification.
+
+To check a download by hand:
+
+```bash
+go run github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@vA.B.C \
+  --tag vX.Y.Z --manifest manifest.json \
+  --ed25519-sig manifest.ed25519.sig --mldsa65-sig manifest.mldsa65.sig \
+  --checksums checksums.txt --archive teploy-dash_X.Y.Z_linux_x86_64.tar.gz \
+  --allow-expired
+```
+
+`vA.B.C` is a verifier version you trust, pinned for the reasons given under
+[Install script](#install-script); never `@latest`. It prints nothing and
+exits 0 when the release verifies. `--allow-expired` accepts a release more
+than seven days after it was signed, as the installer does.
 
 ### Build from source
 
@@ -1008,6 +1077,39 @@ teploy-dash (Go, ~17MB)  --- session-cookie auth middleware
    +--> uptime checks --(pgwire)--> Nucleus
                        \-(disk)----> JSONL files
 ```
+
+## Releasing
+
+Releases follow the teploy CLI's dual-signing flow (`.github/workflows/release.yml`):
+
+1. Update `CHANGELOG.md`, tag `vX.Y.Z` on reviewed `main` and push the tag to
+   both remotes. CI runs on the tagged commit, then the `prepare` job waits
+   for approval of the `dash-release` environment.
+2. Once approved, `prepare` builds the archives once, checks them, signs
+   `manifest.json` with the Ed25519 publisher key and creates a **draft**
+   release.
+3. Within seven days, on a trusted machine with a reviewed checkout of the
+   tag, co-sign offline with the ML-DSA-65 seed (the same offline key as the
+   teploy CLI):
+
+   ```bash
+   scripts/offline-cosign.sh vX.Y.Z internal/releasesign/roots/stable.json /path/to/offline.seed
+   ```
+
+   It downloads the draft, checks every file and the publisher signature,
+   shows what it is about to sign, and prints a `gh workflow run release.yml
+   ... -f signature=...` command.
+4. Run that command and approve the `dash-release` environment again.
+   `promote` refuses a tag older than the newest published release, checks
+   both signatures over the draft's files, publishes the release as latest
+   and checks the published files again. `distribute` then verifies the
+   published files once more and pushes the GHCR images (built from the
+   verified Linux binaries with the signed commit's `Dockerfile.goreleaser`)
+   and the Homebrew formula (from the verified hashes).
+
+If a step after publishing fails, run the same promote command again: it
+skips publishing and retries the images and formula. To roll `latest` back to
+an older release on purpose, add `-f allow_downgrade=true`.
 
 ## License
 

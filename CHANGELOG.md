@@ -4,6 +4,35 @@ All notable changes to teploy-dash are recorded here.
 
 ## [Unreleased]
 
+### Security
+
+- **Releases are dual-signed, and the installer refuses one that does not
+  verify.** Each release now carries `manifest.json` (the size and SHA-256 of
+  every release file), an Ed25519 signature made by the release workflow and
+  an ML-DSA-65 (post-quantum) co-signature made offline by the maintainer: the
+  same scheme as the teploy CLI, sharing its offline key. `install.sh` checks
+  both signatures against keys pinned in the script, then `checksums.txt` and
+  the archive against the manifest, before it extracts anything. It needs
+  OpenSSL 3.5 or newer (or a `teploy-dash-verify` built from source, via
+  `TEPLOY_DASH_VERIFIER`); without one it stops and installs nothing. Releases
+  up to v0.1.38 are unsigned, so the new installer refuses them.
+- **Nothing is published before the co-signature.** A tag now produces a
+  draft release; the GitHub release, the GHCR images and the Homebrew formula
+  are published only after the offline co-signature verifies. Images are
+  built from the verified Linux binaries instead of a separate build.
+- `teploy-dash-verify` (`go run ./cmd/teploy-dash-verify`) checks a
+  downloaded release by hand, and with `--install-script` checks a release's
+  `install.sh` against the signed manifest before it runs. The README's
+  install now does that with a pinned verifier version, instead of checking
+  `install.sh` only against the unsigned `checksums.txt`.
+- **Promotion cannot roll `latest` back by accident.** `promote` refuses a
+  tag older than the newest published release unless dispatched with
+  `allow_downgrade=true`. Images and the Homebrew formula are produced by a
+  separate `distribute` job without write access to the repository, from the
+  Dockerfile of the signed commit. Every action is pinned to a commit, the
+  GoReleaser version is pinned, and the release build runs `go mod verify`
+  and refuses a changed `go.mod`/`go.sum` instead of running `go mod tidy`.
+
 ## [0.1.38] - 2026-12-16
 
 ### Security
