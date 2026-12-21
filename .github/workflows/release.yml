@@ -10,10 +10,15 @@ name: Release
 # 2. The maintainer co-signs the draft's manifest offline with the
 #    ML-DSA-65 seed (scripts/offline-cosign.sh), which prints step 3.
 # 3. Dispatching this workflow with the tag and the base64 signature
-#    (`promote`, same environment) verifies both signatures over the exact
-#    assets, publishes the release as latest, re-verifies the published
-#    assets, then builds the GHCR images from the verified Linux binaries
-#    and renders the Homebrew formula from the verified hashes.
+#    (`promote`, same environment) refuses a tag older than the newest
+#    published release (unless allow_downgrade), verifies both signatures
+#    over the exact assets, publishes the release as latest and re-verifies
+#    the published assets.
+# 4. `distribute` then downloads and verifies the published release again,
+#    builds the GHCR images from the verified Linux binaries with the
+#    Dockerfile.goreleaser of the signed commit, and renders the Homebrew
+#    formula from the verified hashes. It runs no step with write access to
+#    the repository's contents.
 #
 # Nothing is published (release, images, formula) before step 3.
 on:
@@ -27,6 +32,10 @@ on:
       signature:
         description: Base64 raw offline ML-DSA-65 signature over the draft manifest
         required: true
+      allow_downgrade:
+        description: Promote even though a newer release is already published (a deliberate rollback)
+        type: boolean
+        default: false
 
 concurrency:
   group: teploy-dash-release
@@ -51,13 +60,12 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.5'
       - name: Validate tag and provision tools
@@ -71,20 +79,23 @@ jobs:
           go build -o "$RUNNER_TEMP/teploy-dash-release" ./cmd/teploy-dash-release
           go build -o "$RUNNER_TEMP/teploy-dash-verify" ./cmd/teploy-dash-verify
       - name: Refuse an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release already exists" >&2
             exit 1
           fi
           [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           distribution: goreleaser
-          version: '~> v2'
+          version: v2.18.2
           # Build and checksum only; this job publishes a draft itself.
           args: release --clean --skip=publish,announce
       - name: Gate exact archives and publish publisher-signed draft
         env:
+          GH_TOKEN: ${{ github.token }}
           ED_KEY: ${{ secrets.DASH_ED25519_PKCS8_BASE64 }}
         run: |
           umask 077
@@ -112,18 +123,18 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment: dash-release
+    # Publishing the release is all this job does; images and the formula
+    # are `distribute`'s, which never holds contents: write.
     permissions:
       contents: write
-      packages: write
     env:
       TAG: ${{ inputs.tag }}
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.5'
       - name: Validate tag and provision tools
@@ -135,8 +146,17 @@ jobs:
           cmp "$RUNNER_TEMP/root.json" internal/releasesign/roots/stable.json
           go build -o "$RUNNER_TEMP/teploy-dash-release" ./cmd/teploy-dash-release
           go build -o "$RUNNER_TEMP/teploy-dash-verify" ./cmd/teploy-dash-verify
+      - name: Refuse a release older than the newest published one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_DOWNGRADE: ${{ inputs.allow_downgrade }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
+            bash scripts/check-promote-order.sh "$TAG" "$ALLOW_DOWNGRADE"
       - name: Verify complete draft and publish release
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNATURE: ${{ inputs.signature }}
         run: |
           state=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '[.isDraft,.isPrerelease] | @tsv')
@@ -151,16 +171,54 @@ jobs:
           bash scripts/verify-release.sh draft
           gh release edit "$TAG" --draft=false --latest
       - name: Download and verify the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/verify-release.sh published
 
+  # Images and the Homebrew formula, from the published release verified
+  # again here. Re-dispatching promote for the newest release reruns this.
+  distribute:
+    if: github.event_name == 'workflow_dispatch'
+    needs: promote
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.5'
+      - name: Provision tools
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          # promote checked the environment's root against this file.
+          cp internal/releasesign/roots/stable.json "$RUNNER_TEMP/root.json"
+          go build -o "$RUNNER_TEMP/teploy-dash-release" ./cmd/teploy-dash-release
+          go build -o "$RUNNER_TEMP/teploy-dash-verify" ./cmd/teploy-dash-verify
+      - name: Download and verify the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-release.sh published
+      - name: Take the image recipe from the signed commit
+        run: |
+          revision=$(jq -er .source_revision "$RUNNER_TEMP/published/manifest.json")
+          git checkout --quiet "$revision" -- Dockerfile.goreleaser
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+
       # Images are built from the verified Linux binaries, never rebuilt
-      # from source, and pushed only after the release verified.
+      # from source.
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -173,7 +231,6 @@ jobs:
         run: |
           version=${TAG#v}
           image=ghcr.io/useteploy/teploy-dash
-          revision=$(jq -er .source_revision "$RUNNER_TEMP/published/manifest.json")
           for arch in amd64 arm64; do
             case $arch in
               amd64) archive_arch=x86_64 cli_sha=$TEPLOY_CLI_SHA256_AMD64 ;;
@@ -186,7 +243,7 @@ jobs:
               --build-arg "TEPLOY_VERSION=$TEPLOY_CLI_VERSION" --build-arg "TEPLOY_SHA256=$cli_sha" \
               --label org.opencontainers.image.title=teploy-dash \
               --label "org.opencontainers.image.version=$version" \
-              --label "org.opencontainers.image.revision=$revision" \
+              --label "org.opencontainers.image.revision=$REVISION" \
               --label org.opencontainers.image.source=https://github.com/useteploy/teploy-dash \
               --label org.opencontainers.image.licenses=AGPL-3.0-or-later \
               -t "$image:$version-$arch" -t "$image:latest-$arch" --push "$context"
@@ -195,7 +252,7 @@ jobs:
           docker buildx imagetools create -t "$image:latest" "$image:latest-amd64" "$image:latest-arm64"
 
       - name: Check out the Homebrew tap
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: useteploy/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}

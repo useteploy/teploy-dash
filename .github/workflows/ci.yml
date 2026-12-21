@@ -17,8 +17,8 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - run: node --check cmd/teploy-dash/frontend/js/app.js
@@ -28,7 +28,7 @@ jobs:
   images:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Audit B-1: every base image is pinned by digest, so a release can
       # neither float onto an unreviewed image nor stay on one silently.
       # A FROM that names a stage of the same build is not a base image; it
@@ -60,7 +60,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the runtime base
         run: docker build --target runtime-base -f Dockerfile.goreleaser -t dash-runtime-base .
       - name: Scan the runtime base for OS vulnerabilities
@@ -81,7 +81,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Installer signature checks (OpenSSL 3.5+, busybox sh)
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
@@ -98,18 +98,20 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.5'
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           distribution: goreleaser
-          version: '~> v2'
+          version: v2.18.2
           args: release --snapshot --clean --skip=publish,announce
       - run: bash scripts/test-release-signing.sh dist --image
+      - name: Promote refuses releases older than the newest published one
+        run: bash scripts/test-check-promote-order.sh
         env:
           TEPLOY_CLI_VERSION: ${{ vars.TEPLOY_CLI_VERSION }}
           TEPLOY_CLI_SHA256_AMD64: ${{ vars.TEPLOY_CLI_SHA256_AMD64 }}
@@ -121,16 +123,16 @@ jobs:
     env:
       TEPLOY_TEMPLATES_DIR: ${{ github.workspace }}/templates
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Checkout the templates catalog
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: useteploy/templates
           path: templates
           # Only the template the consumer test reads: the catalog's own ci/
           # Go tests have no go.mod and would otherwise join ./... here.
           sparse-checkout: lullmail
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.5'
       - name: Read SSH trust CLI pins
@@ -146,7 +148,7 @@ jobs:
           echo "legacy_cli_version=$legacy_cli_version" >> "$GITHUB_OUTPUT"
           echo "legacy_cli_sha256=$legacy_cli_sha256" >> "$GITHUB_OUTPUT"
       - name: Checkout pinned strict-capable teploy-cli
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: useteploy/teploy-cli
           ref: ${{ steps.cli_pin.outputs.strict_cli_rev }}
@@ -189,7 +191,7 @@ jobs:
       # level), in dependencies or in the toolchain's standard library.
       - name: Vulnerability check
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
 
   # X01 5.2 job 3 (X02 ADR 4): dash CI decodes the PINNED contracts corpus.
@@ -202,7 +204,7 @@ jobs:
   contracts:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read corpus pin
         id: pin
         run: |
@@ -212,13 +214,13 @@ jobs:
           echo "cli_rev=$cli_rev" >> "$GITHUB_OUTPUT"
           echo "corpus_rev=$corpus_rev" >> "$GITHUB_OUTPUT"
       - name: Checkout pinned teploy-cli contracts corpus
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: useteploy/teploy-cli
           ref: ${{ steps.pin.outputs.cli_rev }}
           path: teploy-cli
           sparse-checkout: contracts
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - name: Schema-validate the pinned corpus
@@ -226,7 +228,7 @@ jobs:
           cd ci
           npm ci
           node validate-contracts.mjs "../teploy-cli/contracts" "${{ steps.pin.outputs.corpus_rev }}"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.5'
       - name: Decode the pinned corpus through dash's importers

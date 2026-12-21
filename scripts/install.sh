@@ -1,6 +1,7 @@
 #!/bin/sh
-# teploy-dash installer. Usage:
-#   curl -sL https://raw.githubusercontent.com/useteploy/teploy-dash/main/scripts/install.sh | sh
+# teploy-dash installer. Run the install.sh of a release, after checking it
+# against that release's signed manifest: see "Install script" in README.md.
+# Do not pipe it from a branch; nothing checks that copy.
 #
 # Flags (set as env vars):
 #   TEPLOY_DASH_VERSION=v0.1.0       pin a release tag (default: latest)

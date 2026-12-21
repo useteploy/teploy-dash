@@ -2,9 +2,13 @@ version: 2
 
 project_name: teploy-dash
 
+# The signed binaries must be built from the tagged go.mod and go.sum exactly:
+# verify the module cache against go.sum and fail if anything rewrote them,
+# instead of running `go mod tidy` and building whatever it produces.
 before:
   hooks:
-    - go mod tidy
+    - go mod verify
+    - git diff --exit-code -- go.mod go.sum
 
 builds:
   - id: teploy-dash

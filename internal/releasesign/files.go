@@ -69,6 +69,17 @@ func (m Manifest) VerifyArchive(path string) error {
 	return errors.New("archive filename is absent from manifest")
 }
 
+// VerifyInstallScript checks an install.sh on disk against the signed
+// install.sh target, so the installer can be checked before it runs.
+func (m Manifest) VerifyInstallScript(path string) error {
+	for _, t := range m.Targets {
+		if t.Filename == InstallScript {
+			return t.verify(path)
+		}
+	}
+	return errors.New("manifest does not sign install.sh")
+}
+
 // VerifyArchiveData checks in-memory archive bytes against the signed target.
 func (m Manifest) VerifyArchiveData(filename string, data []byte) error {
 	for _, t := range m.Targets {

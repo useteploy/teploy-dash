@@ -21,7 +21,17 @@ All notable changes to teploy-dash are recorded here.
   are published only after the offline co-signature verifies. Images are
   built from the verified Linux binaries instead of a separate build.
 - `teploy-dash-verify` (`go run ./cmd/teploy-dash-verify`) checks a
-  downloaded release by hand. See "Verifying a release" in the README.
+  downloaded release by hand, and with `--install-script` checks a release's
+  `install.sh` against the signed manifest before it runs. The README's
+  install now does that with a pinned verifier version, instead of checking
+  `install.sh` only against the unsigned `checksums.txt`.
+- **Promotion cannot roll `latest` back by accident.** `promote` refuses a
+  tag older than the newest published release unless dispatched with
+  `allow_downgrade=true`. Images and the Homebrew formula are produced by a
+  separate `distribute` job without write access to the repository, from the
+  Dockerfile of the signed commit. Every action is pinned to a commit, the
+  GoReleaser version is pinned, and the release build runs `go mod verify`
+  and refuses a changed `go.mod`/`go.sum` instead of running `go mod tidy`.
 
 ## [0.1.38] - 2026-12-16
 

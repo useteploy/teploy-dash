@@ -90,33 +90,53 @@ it stays readable by the other apps there.
 
 ### Install script
 
-Downloads the installer from the latest release (not the mutable `main`
-branch) and checks it against the release's `checksums.txt` before running
-it:
+`install.sh` is a release file, listed with its SHA-256 in the release's
+signed `manifest.json`. Check that signature before you run it. That takes
+`teploy-dash-verify`, built from source at a version you pin:
 
 ```bash
 (
   set -e
-  curl -fsSLO https://github.com/useteploy/teploy-dash/releases/latest/download/install.sh
-  curl -fsSLO https://github.com/useteploy/teploy-dash/releases/latest/download/checksums.txt
-  grep " install.sh\$" checksums.txt > checksum.txt
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksum.txt || exit 1; else shasum -a 256 -c checksum.txt || exit 1; fi
-  sh install.sh
+  tag=vX.Y.Z           # the release to install
+  verifier_tag=vA.B.C  # a signed release's verifier you trust (see below)
+  base=https://github.com/useteploy/teploy-dash/releases/download/$tag
+  for f in install.sh checksums.txt manifest.json manifest.ed25519.sig manifest.mldsa65.sig; do
+    curl -fsSLO "$base/$f"
+  done
+  GOBIN="$PWD" go install "github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@$verifier_tag"
+  ./teploy-dash-verify --tag "$tag" --manifest manifest.json \
+    --ed25519-sig manifest.ed25519.sig --mldsa65-sig manifest.mldsa65.sig \
+    --checksums checksums.txt --install-script install.sh --allow-expired
+  TEPLOY_DASH_VERSION="$tag" TEPLOY_DASH_VERIFIER="$PWD/teploy-dash-verify" sh install.sh
 )
 ```
 
-The installer then checks the release itself before it extracts anything
-(see [Verifying a release](#verifying-a-release)). It needs **OpenSSL 3.5 or
-newer** for the post-quantum signature: Debian 13, Ubuntu 25.10, Alpine 3.22
-and Homebrew's `openssl@3` have it; Ubuntu 24.04 and macOS's built-in
-LibreSSL do not. Without it the installer stops and installs nothing. Point it
-at a newer OpenSSL with `TEPLOY_DASH_OPENSSL=/path/to/openssl`, or build the
-verifier from source and use that instead:
+Replace `vX.Y.Z` with the release you want and `vA.B.C` with a version of
+the verifier you trust: one you have used or reviewed before. On a first
+install, the release you are installing is the usual choice; that proves its
+files were signed with the keys in its own source, not that the source is
+sound. Do not use `@latest`: it resolves
+to whatever was tagged most recently, which is exactly what someone able to
+push a bad release would control. A pinned version is fixed by Go's checksum
+database, and it carries the release keys it was built with, so an older
+verifier still checks newer releases (until the keys are rotated). Any
+signed release (after v0.1.38) has `--install-script`.
 
-```bash
-go install github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@latest
-TEPLOY_DASH_VERIFIER="$(go env GOPATH)/bin/teploy-dash-verify" sh install.sh
-```
+`teploy-dash-verify` prints nothing and exits 0 when both signatures are
+valid under the pinned keys and `install.sh` and `checksums.txt` match the
+manifest. The installer then installs that same tag, and checks the
+signatures and the archive again before it extracts anything.
+
+Without Go, the installer can check signatures itself with **OpenSSL 3.5 or
+newer** (Debian 13, Ubuntu 25.10, Alpine 3.22 and Homebrew's `openssl@3` have
+it; Ubuntu 24.04 and macOS's built-in LibreSSL do not; point it at one with
+`TEPLOY_DASH_OPENSSL=/path/to/openssl`), but only the archive it downloads,
+not itself. Checking `install.sh` against the release's `checksums.txt`
+alone catches a corrupted download, not a malicious one: whoever could
+replace `install.sh` in a release could replace `checksums.txt` too. If you
+take that path, compare `install.sh`'s SHA-256 against the one in a
+`manifest.json` you have verified, or read the script before you run it.
+Without OpenSSL 3.5 or a verifier the installer stops and installs nothing.
 
 On Linux the script also installs a `teploy-dash.service` systemd unit and
 generates a random admin password into `/etc/teploy-dash/teploy-dash.env`
@@ -146,16 +166,17 @@ release files, after verification.
 To check a download by hand:
 
 ```bash
-go run github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@latest \
+go run github.com/useteploy/teploy-dash/cmd/teploy-dash-verify@vA.B.C \
   --tag vX.Y.Z --manifest manifest.json \
   --ed25519-sig manifest.ed25519.sig --mldsa65-sig manifest.mldsa65.sig \
   --checksums checksums.txt --archive teploy-dash_X.Y.Z_linux_x86_64.tar.gz \
   --allow-expired
 ```
 
-It prints nothing and exits 0 when the release verifies. `--allow-expired`
-accepts a release more than seven days after it was signed, as the installer
-does.
+`vA.B.C` is a verifier version you trust, pinned for the reasons given under
+[Install script](#install-script); never `@latest`. It prints nothing and
+exits 0 when the release verifies. `--allow-expired` accepts a release more
+than seven days after it was signed, as the installer does.
 
 ### Build from source
 
@@ -1079,13 +1100,16 @@ Releases follow the teploy CLI's dual-signing flow (`.github/workflows/release.y
    shows what it is about to sign, and prints a `gh workflow run release.yml
    ... -f signature=...` command.
 4. Run that command and approve the `dash-release` environment again.
-   `promote` checks both signatures over the draft's files, publishes the
-   release as latest, checks the published files again, then pushes the GHCR
-   images (built from the verified Linux binaries) and the Homebrew formula
-   (from the verified hashes).
+   `promote` refuses a tag older than the newest published release, checks
+   both signatures over the draft's files, publishes the release as latest
+   and checks the published files again. `distribute` then verifies the
+   published files once more and pushes the GHCR images (built from the
+   verified Linux binaries with the signed commit's `Dockerfile.goreleaser`)
+   and the Homebrew formula (from the verified hashes).
 
 If a step after publishing fails, run the same promote command again: it
-skips publishing and retries the images and formula.
+skips publishing and retries the images and formula. To roll `latest` back to
+an older release on purpose, add `-f allow_downgrade=true`.
 
 ## License
 

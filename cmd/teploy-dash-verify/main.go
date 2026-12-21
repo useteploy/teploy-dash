@@ -1,5 +1,6 @@
 // teploy-dash-verify checks a downloaded teploy-dash release (both manifest
-// signatures, checksums.txt and the archive) before anything is extracted.
+// signatures, checksums.txt and the archive, or install.sh) before anything
+// is extracted or run.
 // Adapted from teploy-cli's cmd/teploy-verify; see internal/releasesign.
 //
 // Without --root it uses the root built into this program
@@ -27,14 +28,21 @@ func run(args []string, stdout io.Writer, now time.Time) error {
 	ed := flags.String("ed25519-sig", "", "manifest.ed25519.sig")
 	pq := flags.String("mldsa65-sig", "", "manifest.mldsa65.sig")
 	archive := flags.String("archive", "", "archive to verify before extraction")
+	installScript := flags.String("install-script", "", "install.sh to verify before running it")
 	checksums := flags.String("checksums", "", "checksums.txt to verify")
 	dist := flags.String("emit-checksums", "", "verify every signed asset in this directory and print verified hashes")
 	allowExpired := flags.Bool("allow-expired", false, "accept a manifest past its seven-day promotion window (as the installer does)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (*archive == "") == (*dist == "") || *checksums == "" {
-		return errors.New("supply exactly one of --archive or --emit-checksums, and --checksums")
+	modes := 0
+	for _, mode := range []string{*archive, *installScript, *dist} {
+		if mode != "" {
+			modes++
+		}
+	}
+	if flags.NArg() != 0 || modes != 1 || *checksums == "" {
+		return errors.New("supply exactly one of --archive, --install-script or --emit-checksums, and --checksums")
 	}
 	var rootData []byte
 	if *root == "" {
@@ -80,6 +88,9 @@ func run(args []string, stdout io.Writer, now time.Time) error {
 	}
 	if err := m.VerifyChecksums(*checksums); err != nil {
 		return err
+	}
+	if *installScript != "" {
+		return m.VerifyInstallScript(*installScript)
 	}
 	return m.VerifyArchive(*archive)
 }
